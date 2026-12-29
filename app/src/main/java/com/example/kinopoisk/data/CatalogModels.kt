@@ -1,0 +1,258 @@
+package com.example.kinopoisk.data
+
+import androidx.compose.runtime.Immutable
+import com.example.kinopoisk.domain.MediaType
+import kotlinx.serialization.Serializable
+
+enum class CatalogFilter(val label: String) {
+    ALL("Все"),
+    TOP_250("Топ 250"),
+    FILMS("Фильмы"),
+    SERIES("Сериалы"),
+    NEW("Новинки"),
+    SCIFI("Фантастика"),
+    DRAMA("Драма"),
+    THRILLER("Триллер"),
+    ANIME("Аниме"),
+    COMEDY("Комедия")
+}
+
+enum class WishlistFilter(val label: String) {
+    ALL("Все"),
+    PENDING("Осталось"),
+    COMPLETED("Просмотрено")
+}
+
+enum class RecommendationBasis(
+    val title: String,
+    val shortLabel: String,
+    val description: String
+) {
+    WATCHED(
+        title = "По истории просмотров",
+        shortLabel = "По просмотрам",
+        description = "На основе фильмов и сериалов, которые вы уже посмотрели."
+    ),
+    LIKED(
+        title = "По лайкам и избранному",
+        shortLabel = "По лайкам",
+        description = "На основе фильмов с лайком и сохранённых в избранное."
+    )
+}
+
+enum class AiModelOption(
+    val title: String,
+    val badge: String,
+    val description: String
+) {
+    BUILT_IN_SEMANTIC(
+        title = "KinoAI",
+        badge = "Встроенная",
+        description = "Встроенная, без ключа"
+    ),
+    GEMINI_FLASH(
+        title = "Gemini 2.5 Flash",
+        badge = "Google LLM",
+        description = "Google LLM · по описанию"
+    )
+}
+
+@Immutable
+data class RecommendedMovie(
+    val movie: CatalogMovie,
+    val matchPercent: Int,
+    val reason: String
+)
+
+@Immutable
+data class AiAdvisorResult(
+    val summary: String,
+    val recommendations: List<RecommendedMovie>,
+    val usedModelLabel: String
+)
+
+enum class PlayerMirror(val label: String, val host: String) {
+    KINOKINO_RED("Сервер 1", "kinokino.red"),
+    SSPOISK("Сервер 2", "www.sspoisk.ru")
+}
+
+enum class VideoQuality(val label: String, val shortLabel: String, val resolutionHint: Int?) {
+    AUTO("Авто", "Авто", null),
+    Q1080("1080p Full HD", "1080p", 1080),
+    Q720("720p HD", "720p", 720),
+    Q480("480p SD", "480p", 480),
+    Q360("360p", "360p", 360)
+}
+
+enum class PlaybackSpeed(val rate: Float, val label: String) {
+    X0_5(0.5f, "0.5×"),
+    X0_75(0.75f, "0.75×"),
+    X1_0(1.0f, "1.0×"),
+    X1_25(1.25f, "1.25×"),
+    X1_5(1.5f, "1.5×"),
+    X1_75(1.75f, "1.75×"),
+    X2_0(2.0f, "2.0×")
+}
+
+enum class AudioTrackPreset(val label: String, val shortLabel: String, val keywords: List<String>) {
+    AUTO("Авто (по умолчанию)", "Авто", emptyList()),
+    DUB("Дубляж", "Дубляж", listOf("дубл", "dub", "рус", "пифагор", "мост")),
+    MULTI("Многоголосый", "Многогол.", listOf("многогол", "lostfilm", "hdrezka", "rhs", "red head", "кубик", "tvshows")),
+    ORIGINAL("Оригинал / Субтитры", "Оригинал", listOf("ориг", "orig", "sub", "субт", "eng"))
+}
+
+@Immutable
+data class DetectedPlayerTrack(
+    val index: Int,
+    val label: String,
+    val isActive: Boolean
+) {
+    val cleanLabel: String
+        get() {
+            val stripped = label
+                .replace(Regex("^\\d+\\s*::\\s*"), "")
+                .replace(Regex("^\\d+\\s*[-:]\\s*"), "")
+                .trim()
+            return if (
+                stripped.isBlank() ||
+                stripped.equals("не указано", ignoreCase = true) ||
+                stripped == "-"
+            ) {
+                "Поток ${index + 1}"
+            } else {
+                stripped
+            }
+        }
+}
+
+@Immutable
+data class PlayerSettingsState(
+    val quality: VideoQuality = VideoQuality.AUTO,
+    val speed: PlaybackSpeed = PlaybackSpeed.X1_0,
+    val audioPreset: AudioTrackPreset = AudioTrackPreset.AUTO,
+    val selectedTrackIndex: Int? = null,
+    val detectedTracks: List<DetectedPlayerTrack> = emptyList()
+) {
+    val activeAudioLabel: String
+        get() {
+            val activeDetected = detectedTracks.firstOrNull { it.index == selectedTrackIndex }
+                ?: detectedTracks.firstOrNull { it.isActive }
+            return activeDetected?.cleanLabel?.take(16) ?: audioPreset.shortLabel
+        }
+}
+
+@Immutable
+data class WishlistItem(
+    val id: String,
+    val rawTitle: String,
+    val isCompleted: Boolean = false,
+    val isSearching: Boolean = false,
+    val matchedMovie: CatalogMovie? = null
+) {
+    val displayTitle: String
+        get() = matchedMovie?.title ?: rawTitle
+}
+
+@Immutable
+data class WatchedItem(
+    val movie: CatalogMovie,
+    val watchedAtLabel: String = "Просмотрено"
+)
+
+@Immutable
+data class PlaybackProgress(
+    val kpId: String,
+    val positionSeconds: Long,
+    val durationSeconds: Long = 0L,
+    val updatedAtEpochMs: Long = System.currentTimeMillis()
+) {
+    val canResume: Boolean
+        get() = positionSeconds >= 10L
+
+    val progressFraction: Float
+        get() {
+            val denom = if (durationSeconds > 60L) durationSeconds else 6600L
+            return (positionSeconds.toFloat() / denom.toFloat()).coerceIn(0.03f, 0.98f)
+        }
+
+    val formattedPosition: String
+        get() = formatPlaybackTime(positionSeconds)
+
+    val formattedDuration: String
+        get() = if (durationSeconds > 0L) formatPlaybackTime(durationSeconds) else ""
+}
+
+fun formatPlaybackTime(totalSeconds: Long): String {
+    val safe = totalSeconds.coerceAtLeast(0L)
+    val hours = safe / 3600L
+    val minutes = (safe % 3600L) / 60L
+    val seconds = safe % 60L
+    return if (hours > 0L) {
+        String.format(java.util.Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+    } else {
+        String.format(java.util.Locale.US, "%02d:%02d", minutes, seconds)
+    }
+}
+
+@Immutable
+@Serializable
+data class MovieCastMember(
+    val name: String,
+    val role: String = "",
+    val photoUrl: String = ""
+) {
+    val initials: String
+        get() = name
+            .trim()
+            .split(Regex("\\s+"))
+            .filter { it.isNotBlank() }
+            .take(2)
+            .joinToString("") { it.first().uppercase() }
+            .ifBlank { "?" }
+}
+
+@Immutable
+@Serializable
+data class CatalogMovie(
+    val kpId: String,
+    val title: String,
+    val originalTitle: String = "",
+    val year: Int = 0,
+    val ratingKp: Double = 0.0,
+    val mediaType: MediaType = MediaType.FILM,
+    val genres: List<String> = emptyList(),
+    val country: String = "",
+    val duration: String = "",
+    val synopsis: String = "",
+    val posterUrl: String = defaultPosterUrl(kpId),
+    val backdropUrl: String = "",
+    val qualityTag: String = "4K · HDR",
+    val ageRating: String = "",
+    val cast: List<MovieCastMember> = emptyList(),
+    val accentHex: Long = 0xFF3E180B,
+    val isFeatured: Boolean = false,
+    val isTop250: Boolean = false,
+    val isNewRelease: Boolean = false
+) {
+    val pathSegment: String
+        get() = if (mediaType == MediaType.SERIES) "series" else "film"
+
+    val effectiveBackdropUrl: String
+        get() = backdropUrl.ifBlank { posterUrl }
+
+    fun watchUrl(mirror: PlayerMirror = PlayerMirror.KINOKINO_RED): String {
+        return "https://${mirror.host}/$pathSegment/$kpId/"
+    }
+
+    val formattedRating: String
+        get() = if (ratingKp > 0.0) String.format(java.util.Locale.US, "%.1f", ratingKp) else ""
+
+    val mediaTypeLabel: String
+        get() = if (mediaType == MediaType.SERIES) "Сериал" else "Фильм"
+
+    companion object {
+        fun defaultPosterUrl(kpId: String): String {
+            return "https://st.kp.yandex.net/images/film_big/$kpId.jpg"
+        }
+    }
+}

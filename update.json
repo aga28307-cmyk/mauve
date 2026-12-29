@@ -1,0 +1,20 @@
+{
+  "publishedAt": "2026-12-29",
+  "releaseNotes": "Подключён репозиторий GitHub Releases (aga28307-cmyk/mauve) для автоматических обновлений Android APK и Windows Setup EXE.",
+  "mandatory": false,
+  "android": {
+    "versionName": "1.3.5",
+    "versionCode": 11,
+    "downloadUrl": "https://github.com/aga28307-cmyk/mauve/releases/download/v1.3.5/mauve-1.3.5-release.apk",
+    "fileSizeBytes": 0,
+    "releaseNotes": "Подключены автообновления через GitHub Releases (aga28307-cmyk/mauve).",
+    "mandatory": false
+  },
+  "windows": {
+    "versionName": "1.3.5",
+    "downloadUrl": "https://github.com/aga28307-cmyk/mauve/releases/download/v1.3.5/Mauve-Setup-1.3.5.exe",
+    "fileSizeBytes": 0,
+    "releaseNotes": "Подключены автообновления через GitHub Releases (aga28307-cmyk/mauve).",
+    "mandatory": false
+  }
+}

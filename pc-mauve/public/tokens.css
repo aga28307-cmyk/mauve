@@ -1,0 +1,182 @@
+/* ==========================================================================
+   Mauve Global Design Tokens (Native iOS Inset Grouped + Tinted Dark)
+   Synchronized 1:1 with Android MauveDesignTokens.kt
+   ========================================================================== */
+
+:root,
+[data-theme="mauve"] {
+  /* Background & Soft Top Wash */
+  --mauve-bg: #0B070A;
+  --mauve-bg-top-wash: rgba(59, 38, 50, 0.56);
+  --mauve-grain-opacity: 0.028;
+
+  /* Translucent Tinted Dark Surfaces */
+  --mauve-surface: rgba(30, 22, 27, 0.72);
+  --mauve-surface-elevated: rgba(38, 27, 33, 0.80);
+  --mauve-surface-secondary-btn: #2A1D24;
+  --mauve-surface-sidebar: rgba(20, 14, 18, 0.86);
+  --mauve-surface-modal: rgba(22, 15, 19, 0.96);
+
+  /* Borders & Inset Dividers */
+  --mauve-border: rgba(201, 166, 182, 0.14);
+  --mauve-border-secondary: rgba(201, 166, 182, 0.20);
+  --mauve-divider: rgba(255, 255, 255, 0.08);
+
+  /* Typography Hierarchy (SF Pro) */
+  --mauve-text-primary: #F2E9EE;
+  --mauve-text-secondary: #9C8490;
+  --mauve-text-muted: #6E5A64;
+
+  /* Unified Monochrome Accent (Default: Dusty Rose Mauve) */
+  --mauve-accent: #C9A6B6;
+  --mauve-accent-muted: #B88C9E;
+  --mauve-accent-soft: rgba(201, 166, 182, 0.13);
+  --mauve-on-accent: #140E12;
+
+  /* Geometry & Blur */
+  --mauve-blur: 24px;
+  --mauve-radius-card: 16px;
+  --mauve-radius-btn: 14px;
+  --mauve-radius-input: 14px;
+  --mauve-radius-poster: 12px;
+  --mauve-radius-modal: 22px;
+
+  /* Font Family */
+  --mauve-font: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+}
+
+[data-theme="obsidian"] {
+  --mauve-bg: #0A0A0D;
+  --mauve-bg-top-wash: rgba(36, 36, 44, 0.56);
+  --mauve-surface: rgba(24, 24, 30, 0.72);
+  --mauve-surface-elevated: rgba(33, 33, 40, 0.80);
+  --mauve-surface-secondary-btn: #23232A;
+  --mauve-surface-sidebar: rgba(18, 18, 22, 0.88);
+  --mauve-surface-modal: rgba(20, 20, 24, 0.96);
+  --mauve-border: rgba(255, 255, 255, 0.13);
+  --mauve-border-secondary: rgba(255, 255, 255, 0.19);
+  --mauve-text-primary: #F3F3F6;
+  --mauve-text-secondary: #9A9AA6;
+  --mauve-text-muted: #686874;
+}
+
+[data-theme="slate"] {
+  --mauve-bg: #0E141C;
+  --mauve-bg-top-wash: rgba(32, 48, 66, 0.56);
+  --mauve-surface: rgba(23, 32, 42, 0.80);
+  --mauve-surface-elevated: rgba(30, 41, 54, 0.85);
+  --mauve-surface-secondary-btn: #212D3B;
+  --mauve-surface-sidebar: rgba(19, 27, 36, 0.90);
+  --mauve-surface-modal: rgba(19, 27, 36, 0.96);
+  --mauve-border: rgba(155, 182, 212, 0.14);
+  --mauve-border-secondary: rgba(155, 182, 212, 0.22);
+  --mauve-text-primary: #EFF4FA;
+  --mauve-text-secondary: #8C9EB3;
+  --mauve-text-muted: #5D6F84;
+}
+
+[data-theme="amoled"] {
+  --mauve-bg: #000000;
+  --mauve-bg-top-wash: rgba(33, 22, 28, 0.45);
+  --mauve-surface: rgba(20, 16, 19, 0.82);
+  --mauve-surface-elevated: rgba(28, 22, 26, 0.86);
+  --mauve-surface-secondary-btn: #1F181D;
+  --mauve-surface-sidebar: rgba(12, 10, 11, 0.92);
+  --mauve-surface-modal: rgba(14, 11, 13, 0.97);
+}
+
+[data-theme="light"] {
+  --mauve-bg: #F4F1F3;
+  --mauve-bg-top-wash: rgba(229, 216, 223, 0.48);
+  --mauve-grain-opacity: 0.015;
+  --mauve-surface: rgba(255, 255, 255, 0.88);
+  --mauve-surface-elevated: #F8F5F7;
+  --mauve-surface-secondary-btn: #EBE4E8;
+  --mauve-surface-sidebar: rgba(250, 247, 249, 0.92);
+  --mauve-surface-modal: rgba(252, 249, 251, 0.98);
+  --mauve-border: rgba(61, 40, 52, 0.11);
+  --mauve-border-secondary: rgba(61, 40, 52, 0.18);
+  --mauve-divider: rgba(42, 27, 35, 0.09);
+  --mauve-text-primary: #191216;
+  --mauve-text-secondary: #685560;
+  --mauve-text-muted: #94808B;
+}
+
+/* Selectable Accent Colors */
+[data-accent="mauve"] {
+  --mauve-accent: #C9A6B6;
+  --mauve-accent-muted: #B88C9E;
+  --mauve-accent-soft: rgba(201, 166, 182, 0.13);
+  --mauve-on-accent: #140E12;
+}
+[data-theme="light"][data-accent="mauve"] {
+  --mauve-accent: #845B6E;
+  --mauve-accent-muted: #6E4A5B;
+  --mauve-accent-soft: rgba(132, 91, 110, 0.12);
+  --mauve-on-accent: #FDF9FB;
+}
+
+[data-accent="silver"] {
+  --mauve-accent: #D6D3D8;
+  --mauve-accent-muted: #B5B1B8;
+  --mauve-accent-soft: rgba(214, 211, 216, 0.13);
+  --mauve-on-accent: #121114;
+}
+[data-theme="light"][data-accent="silver"] {
+  --mauve-accent: #28252C;
+  --mauve-accent-muted: #3F3B45;
+  --mauve-accent-soft: rgba(40, 37, 44, 0.11);
+  --mauve-on-accent: #FFFFFF;
+}
+
+[data-accent="slate"] {
+  --mauve-accent: #9BB6D4;
+  --mauve-accent-muted: #7D9BBA;
+  --mauve-accent-soft: rgba(155, 182, 212, 0.13);
+  --mauve-on-accent: #0F161E;
+}
+[data-theme="light"][data-accent="slate"] {
+  --mauve-accent: #3E658C;
+  --mauve-accent-muted: #537CA5;
+  --mauve-accent-soft: rgba(62, 101, 140, 0.11);
+  --mauve-on-accent: #FFFFFF;
+}
+
+[data-accent="sage"] {
+  --mauve-accent: #A7C1B2;
+  --mauve-accent-muted: #8AA897;
+  --mauve-accent-soft: rgba(167, 193, 178, 0.13);
+  --mauve-on-accent: #0E1712;
+}
+[data-theme="light"][data-accent="sage"] {
+  --mauve-accent: #476F5B;
+  --mauve-accent-muted: #5D8772;
+  --mauve-accent-soft: rgba(71, 111, 91, 0.11);
+  --mauve-on-accent: #FFFFFF;
+}
+
+[data-accent="sand"] {
+  --mauve-accent: #D4BEA0;
+  --mauve-accent-muted: #B9A07F;
+  --mauve-accent-soft: rgba(212, 190, 160, 0.13);
+  --mauve-on-accent: #19140D;
+}
+[data-theme="light"][data-accent="sand"] {
+  --mauve-accent: #836847;
+  --mauve-accent-muted: #9A7D5B;
+  --mauve-accent-soft: rgba(131, 104, 71, 0.11);
+  --mauve-on-accent: #FFFFFF;
+}
+
+[data-accent="burgundy"] {
+  --mauve-accent: #C88B9A;
+  --mauve-accent-muted: #A96E7D;
+  --mauve-accent-soft: rgba(200, 139, 154, 0.13);
+  --mauve-on-accent: #180D10;
+}
+[data-theme="light"][data-accent="burgundy"] {
+  --mauve-accent: #874455;
+  --mauve-accent-muted: #A0596B;
+  --mauve-accent-soft: rgba(135, 68, 85, 0.11);
+  --mauve-on-accent: #FFFFFF;
+}

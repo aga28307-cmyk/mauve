@@ -1,0 +1,1041 @@
+package com.example.kinopoisk.data
+
+import com.example.kinopoisk.domain.MediaType
+import com.example.kinopoisk.domain.WishlistTextParser
+import com.squareup.moshi.Moshi
+import com.squareup.moshi.Types
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.TimeUnit
+
+class CatalogRepository(
+    private val httpClient: OkHttpClient = defaultHttpClient()
+) {
+    private val moshi = Moshi.Builder().build()
+    private val anyListAdapter = moshi.adapter<List<Any?>>(
+        Types.newParameterizedType(List::class.java, Any::class.java)
+    )
+    private val anyMapAdapter = moshi.adapter<Map<String, Any?>>(
+        Types.newParameterizedType(Map::class.java, String::class.java, Any::class.java)
+    )
+
+    private val detailCache = java.util.concurrent.ConcurrentHashMap<String, CatalogMovie>()
+
+    fun getAllCuratedMovies(): List<CatalogMovie> = CuratedKinopoiskCatalog.map(::withCuratedCast)
+
+    fun findById(kpId: String): CatalogMovie? {
+        return detailCache[kpId] ?: CuratedKinopoiskCatalog.firstOrNull { it.kpId == kpId }?.let(::withCuratedCast)
+    }
+
+    fun withCuratedCast(movie: CatalogMovie): CatalogMovie {
+        if (movie.cast.isNotEmpty()) return movie
+        val curatedCast = CuratedMovieCastByKpId[movie.kpId].orEmpty()
+        return if (curatedCast.isNotEmpty()) movie.copy(cast = curatedCast) else movie
+    }
+
+    /**
+     * Enriches any movie (curated or live-searched) with real cast portraits and
+     * Russian synopsis via Wikidata (P2603 = Kinopoisk ID) + Wikipedia summary.
+     */
+    suspend fun fetchMovieDetails(movie: CatalogMovie): CatalogMovie = withContext(Dispatchers.IO) {
+        val base = withCuratedCast(movie)
+        detailCache[base.kpId]?.let { cached ->
+            if (cached.cast.isNotEmpty() && !isPlaceholderSynopsis(cached.synopsis)) {
+                return@withContext cached
+            }
+        }
+
+        val fetchedCast = if (base.cast.size >= 4) {
+            base.cast
+        } else {
+            queryWikidataCast(base.kpId).ifEmpty { base.cast }
+        }
+
+        val enrichedSynopsis = if (isPlaceholderSynopsis(base.synopsis)) {
+            queryRussianWikipediaSynopsis(base.title, base.year).ifBlank { base.synopsis }
+        } else {
+            base.synopsis
+        }
+
+        val enriched = base.copy(
+            cast = fetchedCast,
+            synopsis = enrichedSynopsis
+        )
+        detailCache[base.kpId] = enriched
+        enriched
+    }
+
+    private fun isPlaceholderSynopsis(synopsis: String): Boolean {
+        val s = synopsis.trim()
+        return s.isBlank() ||
+            s.startsWith("Найдено в каталоге", ignoreCase = true) ||
+            s.startsWith("Открытие по прямой ссылке", ignoreCase = true) ||
+            s.startsWith("Прямой запуск по ID", ignoreCase = true)
+    }
+
+    private fun queryWikidataCast(kpId: String): List<MovieCastMember> {
+        if (!kpId.all(Char::isDigit)) return emptyList()
+        return runCatching {
+            val sparql = """
+                SELECT DISTINCT ?actorLabel ?img WHERE {
+                  ?film wdt:P2603 "$kpId" .
+                  ?film wdt:P161 ?actor .
+                  OPTIONAL { ?actor wdt:P18 ?img . }
+                  SERVICE wikibase:label { bd:serviceParam wikibase:language "ru,en" . }
+                }
+                LIMIT 10
+            """.trimIndent()
+            val encoded = URLEncoder.encode(sparql, StandardCharsets.UTF_8.name())
+            val req = Request.Builder()
+                .url("https://query.wikidata.org/sparql?format=json&query=$encoded")
+                .header("User-Agent", "MauveCinema/1.0 (Android)")
+                .header("Accept", "application/sparql-results+json")
+                .build()
+
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return emptyList()
+                val root = anyMapAdapter.fromJson(resp.body.string()) ?: return emptyList()
+                val resultsObj = root["results"] as? Map<*, *> ?: return emptyList()
+                val bindings = resultsObj["bindings"] as? List<*> ?: return emptyList()
+
+                val seen = mutableSetOf<String>()
+                bindings.mapNotNull { entry ->
+                    val map = entry as? Map<*, *> ?: return@mapNotNull null
+                    val name = ((map["actorLabel"] as? Map<*, *>)?.get("value") as? String)?.trim()
+                        ?: return@mapNotNull null
+                    if (name.isBlank() || name.startsWith("Q") && name.drop(1).all(Char::isDigit)) {
+                        return@mapNotNull null
+                    }
+                    if (!seen.add(name.lowercase())) return@mapNotNull null
+                    val rawImg = ((map["img"] as? Map<*, *>)?.get("value") as? String)?.trim().orEmpty()
+                    val photoUrl = normalizeWikimediaThumb(rawImg)
+                    MovieCastMember(name = name, photoUrl = photoUrl)
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun queryRussianWikipediaSynopsis(title: String, year: Int): String {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isBlank()) return ""
+        return runCatching {
+            val queries = buildList {
+                if (year > 0) add("$cleanTitle (фильм, $year)")
+                add("$cleanTitle (фильм)")
+                add(cleanTitle)
+            }
+            for (q in queries) {
+                val encoded = URLEncoder.encode(q.replace(' ', '_'), StandardCharsets.UTF_8.name())
+                val req = Request.Builder()
+                    .url("https://ru.wikipedia.org/api/rest_v1/page/summary/$encoded")
+                    .header("User-Agent", "MauveCinema/1.0 (Android)")
+                    .header("Accept", "application/json")
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use
+                    val map = anyMapAdapter.fromJson(resp.body.string()) ?: return@use
+                    val type = (map["type"] as? String).orEmpty()
+                    if (type == "disambiguation") return@use
+                    val extract = (map["extract"] as? String)?.trim().orEmpty()
+                    if (extract.length >= 45) return extract
+                }
+            }
+            ""
+        }.getOrDefault("")
+    }
+
+    private fun normalizeWikimediaThumb(rawUrl: String): String {
+        if (rawUrl.isBlank()) return ""
+        val httpsUrl = rawUrl.replaceFirst("http://", "https://")
+        return if (httpsUrl.contains("Special:FilePath/") && !httpsUrl.contains("?")) {
+            "$httpsUrl?width=240"
+        } else {
+            httpsUrl
+        }
+    }
+
+    fun filterCatalog(
+        movies: List<CatalogMovie>,
+        filter: CatalogFilter,
+        query: String
+    ): List<CatalogMovie> {
+        val normalizedQuery = query.trim().lowercase()
+        return movies.filter { movie ->
+            val matchesFilter = when (filter) {
+                CatalogFilter.ALL -> true
+                CatalogFilter.TOP_250 -> movie.isTop250
+                CatalogFilter.FILMS -> movie.mediaType == MediaType.FILM
+                CatalogFilter.SERIES -> movie.mediaType == MediaType.SERIES
+                CatalogFilter.NEW -> movie.isNewRelease
+                CatalogFilter.SCIFI -> movie.genres.any { it.contains("Фантастика", ignoreCase = true) }
+                CatalogFilter.DRAMA -> movie.genres.any { it.contains("Драма", ignoreCase = true) }
+                CatalogFilter.THRILLER -> movie.genres.any {
+                    it.contains("Триллер", ignoreCase = true) || it.contains("Криминал", ignoreCase = true)
+                }
+                CatalogFilter.ANIME -> movie.genres.any { it.contains("Аниме", ignoreCase = true) }
+                CatalogFilter.COMEDY -> movie.genres.any { it.contains("Комедия", ignoreCase = true) }
+            }
+            val matchesQuery = normalizedQuery.isEmpty() ||
+                movie.title.lowercase().contains(normalizedQuery) ||
+                movie.originalTitle.lowercase().contains(normalizedQuery) ||
+                movie.kpId == normalizedQuery ||
+                movie.genres.any { it.lowercase().contains(normalizedQuery) }
+
+            matchesFilter && matchesQuery
+        }
+    }
+
+    fun getRelatedMovies(current: CatalogMovie, limit: Int = 8): List<CatalogMovie> {
+        val primaryGenre = current.genres.firstOrNull()
+        return CuratedKinopoiskCatalog
+            .filter { it.kpId != current.kpId }
+            .sortedByDescending { candidate ->
+                var score = 0
+                if (candidate.mediaType == current.mediaType) score += 2
+                if (primaryGenre != null && candidate.genres.contains(primaryGenre)) score += 4
+                score += candidate.genres.count { it in current.genres }
+                score
+            }
+            .take(limit)
+    }
+
+    /**
+     * Parses direct Kinopoisk IDs or URLs (e.g. "258687" or "https://www.kinopoisk.ru/film/435/")
+     * into an immediately playable [CatalogMovie].
+     */
+    fun parseDirectMediaInput(input: String): CatalogMovie? {
+        val trimmed = input.trim()
+        if (trimmed.isEmpty()) return null
+
+        val urlMatch = DIRECT_URL_REGEX.find(trimmed)
+        if (urlMatch != null) {
+            val type = if (urlMatch.groupValues[1].equals("series", ignoreCase = true)) {
+                MediaType.SERIES
+            } else {
+                MediaType.FILM
+            }
+            val id = urlMatch.groupValues[2]
+            return findById(id) ?: CatalogMovie(
+                kpId = id,
+                title = if (type == MediaType.SERIES) "Сериал #$id" else "Фильм #$id",
+                mediaType = type,
+                synopsis = "Открытие по прямой ссылке во встроенном плеере."
+            )
+        }
+
+        if (trimmed.all { it.isDigit() } && trimmed.length in 3..9) {
+            return findById(trimmed) ?: CatalogMovie(
+                kpId = trimmed,
+                title = "Фильм #$trimmed",
+                mediaType = MediaType.FILM,
+                synopsis = "Прямой запуск по ID во встроенном плеере."
+            )
+        }
+
+        return null
+    }
+
+    /**
+     * Queries Kinopoisk's official v2 live suggest endpoint (`kinopoisk.ru/api/suggest/v2/`)
+     * with real posters, ratings, and IDs, falling back to Wikidata (claim P2603 = Kinopoisk ID)
+     * if needed.
+     */
+    suspend fun searchOnline(query: String): List<CatalogMovie> = withContext(Dispatchers.IO) {
+        val trimmed = query.trim()
+        if (trimmed.length < 2) return@withContext emptyList()
+
+        val direct = parseDirectMediaInput(trimmed)
+        if (direct != null) return@withContext listOf(direct)
+
+        val kpResults = queryKinopoiskSuggestV2(trimmed)
+        if (kpResults.isNotEmpty()) return@withContext kpResults
+
+        // Automatic fallback to Wikidata P2603 (Kinopoisk Film ID)
+        queryWikidataKinopoiskFallback(trimmed)
+    }
+
+    /**
+     * Multi-pass smart matcher designed for OCR / pasted wishlist titles:
+     * tries normalized variants sequentially until a reliable Kinopoisk match is found.
+     */
+    suspend fun searchBestMatch(rawTitle: String): CatalogMovie? = withContext(Dispatchers.IO) {
+        parseDirectMediaInput(rawTitle)?.let { return@withContext it }
+
+        val variants = WishlistTextParser.buildSearchVariants(rawTitle)
+        for (variant in variants) {
+            val results = searchOnline(variant)
+            if (results.isNotEmpty()) {
+                return@withContext pickBestCandidate(variant, results)
+            }
+        }
+        null
+    }
+
+    private fun pickBestCandidate(query: String, candidates: List<CatalogMovie>): CatalogMovie {
+        val q = query.lowercase()
+        return candidates.maxByOrNull { movie ->
+            val t = movie.title.lowercase()
+            val o = movie.originalTitle.lowercase()
+            var score = 0.0
+            if (t == q || o == q) score += 100.0
+            else if (t.startsWith(q) || o.startsWith(q)) score += 60.0
+            else if (t.contains(q) || q.contains(t)) score += 35.0
+            score += movie.ratingKp * 2.0
+            score
+        } ?: candidates.first()
+    }
+
+    private fun queryKinopoiskSuggestV2(query: String): List<CatalogMovie> {
+        return runCatching {
+            val encoded = URLEncoder.encode(query, StandardCharsets.UTF_8.name())
+            val url = "https://www.kinopoisk.ru/api/suggest/v2/?query=$encoded&type=ALL"
+            val request = Request.Builder()
+                .url(url)
+                .header("User-Agent", DESKTOP_CHROME_UA)
+                .header("Accept", "application/json, text/plain, */*")
+                .header("Referer", "https://www.kinopoisk.ru/")
+                .header("X-Requested-With", "XMLHttpRequest")
+                .build()
+
+            httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return emptyList()
+                parseSuggestV2Response(response.body.string())
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun queryWikidataKinopoiskFallback(query: String): List<CatalogMovie> {
+        return runCatching {
+            val encoded = URLEncoder.encode(query, StandardCharsets.UTF_8.name())
+            val searchUrl =
+                "https://www.wikidata.org/w/api.php?action=wbsearchentities&search=$encoded&language=ru&uselang=ru&format=json&limit=5"
+            val searchReq = Request.Builder()
+                .url(searchUrl)
+                .header("User-Agent", "MauveCinema/1.0")
+                .header("Accept", "application/json")
+                .build()
+
+            val entityIds = httpClient.newCall(searchReq).execute().use { resp ->
+                if (!resp.isSuccessful) return emptyList()
+                val root = anyMapAdapter.fromJson(resp.body.string()) ?: return emptyList()
+                val searchList = root["search"] as? List<*> ?: return emptyList()
+                searchList.mapNotNull { (it as? Map<*, *>)?.get("id") as? String }
+            }
+            if (entityIds.isEmpty()) return emptyList()
+
+            val idsParam = entityIds.joinToString("|")
+            val entitiesUrl =
+                "https://www.wikidata.org/w/api.php?action=wbgetentities&ids=$idsParam&props=claims|labels|descriptions&languages=ru|en&format=json"
+            val entitiesReq = Request.Builder()
+                .url(entitiesUrl)
+                .header("User-Agent", "MauveCinema/1.0")
+                .header("Accept", "application/json")
+                .build()
+
+            httpClient.newCall(entitiesReq).execute().use { resp ->
+                if (!resp.isSuccessful) return emptyList()
+                parseWikidataEntities(resp.body.string(), entityIds)
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    internal fun parseWikidataEntities(rawJson: String, orderedIds: List<String>): List<CatalogMovie> {
+        val root = runCatching { anyMapAdapter.fromJson(rawJson) }.getOrNull() ?: return emptyList()
+        val entities = root["entities"] as? Map<*, *> ?: return emptyList()
+        val results = mutableListOf<CatalogMovie>()
+        val seenKpIds = mutableSetOf<String>()
+
+        for (qId in orderedIds) {
+            val entity = entities[qId] as? Map<*, *> ?: continue
+            val claims = entity["claims"] as? Map<*, *> ?: continue
+            val p2603 = claims["P2603"] as? List<*> ?: continue
+            val firstClaim = p2603.firstOrNull() as? Map<*, *> ?: continue
+            val mainsnak = firstClaim["mainsnak"] as? Map<*, *> ?: continue
+            val datavalue = mainsnak["datavalue"] as? Map<*, *> ?: continue
+            val kpId = (datavalue["value"] as? String)?.trim()
+                ?.takeIf { it.isNotBlank() && it.all(Char::isDigit) }
+                ?: continue
+            if (!seenKpIds.add(kpId)) continue
+
+            findById(kpId)?.let {
+                results.add(it)
+                continue
+            }
+
+            val labels = entity["labels"] as? Map<*, *>
+            val ruTitle = ((labels?.get("ru") as? Map<*, *>)?.get("value") as? String)?.trim()
+            val enTitle = ((labels?.get("en") as? Map<*, *>)?.get("value") as? String)?.trim()
+            val title = ruTitle?.takeIf { it.isNotBlank() } ?: enTitle ?: continue
+
+            val descriptions = entity["descriptions"] as? Map<*, *>
+            val ruDesc = ((descriptions?.get("ru") as? Map<*, *>)?.get("value") as? String).orEmpty()
+            val enDesc = ((descriptions?.get("en") as? Map<*, *>)?.get("value") as? String).orEmpty()
+            val combinedDesc = "$ruDesc $enDesc".lowercase()
+            val isSeries = combinedDesc.contains("сериал") ||
+                combinedDesc.contains("television series") ||
+                combinedDesc.contains("tv series") ||
+                combinedDesc.contains("miniseries")
+
+            val year = extractYearFromClaims(claims) ?: extractYearFromText(combinedDesc) ?: 0
+
+            results.add(
+                CatalogMovie(
+                    kpId = kpId,
+                    title = title,
+                    originalTitle = enTitle.orEmpty().takeIf { it != title }.orEmpty(),
+                    year = year,
+                    mediaType = if (isSeries) MediaType.SERIES else MediaType.FILM,
+                    genres = listOf(if (isSeries) "Сериал" else "Фильм"),
+                    synopsis = ruDesc.ifBlank { "Найдено в каталоге. Нажмите, чтобы смотреть." }
+                )
+            )
+        }
+        return results
+    }
+
+    private fun extractYearFromClaims(claims: Map<*, *>): Int? {
+        val p577 = claims["P577"] as? List<*> ?: return null
+        val snak = (p577.firstOrNull() as? Map<*, *>)?.get("mainsnak") as? Map<*, *> ?: return null
+        val dv = snak["datavalue"] as? Map<*, *> ?: return null
+        val timeValue = (dv["value"] as? Map<*, *>)?.get("time") as? String ?: return null
+        return Regex("(\\d{4})").find(timeValue)?.groupValues?.getOrNull(1)?.toIntOrNull()
+    }
+
+    private fun extractYearFromText(text: String): Int? {
+        return Regex("\\b(19\\d{2}|20\\d{2})\\b").find(text)?.groupValues?.getOrNull(1)?.toIntOrNull()
+    }
+
+    /**
+     * Parses Kinopoisk official Suggest V2 JSON (`{ "suggest": { "top": { "topResult": ..., "movies": [...] } } }`).
+     */
+    internal fun parseSuggestV2Response(rawJson: String): List<CatalogMovie> {
+        val trimmed = rawJson.trim()
+        if (trimmed.isEmpty()) return emptyList()
+
+        val root = runCatching { anyMapAdapter.fromJson(trimmed) }.getOrNull() ?: return emptyList()
+        val suggest = root["suggest"] as? Map<*, *> ?: return emptyList()
+        val top = suggest["top"] as? Map<*, *> ?: return emptyList()
+
+        val results = mutableListOf<CatalogMovie>()
+        val seenIds = mutableSetOf<String>()
+
+        val topGlobal = (top["topResult"] as? Map<*, *>)?.get("global") as? Map<*, *>
+        if (topGlobal != null) {
+            parseSuggestV2MovieNode(topGlobal)?.let { movie ->
+                if (seenIds.add(movie.kpId)) results.add(movie)
+            }
+        }
+
+        val moviesList = top["movies"] as? List<*> ?: emptyList<Any?>()
+        for (item in moviesList) {
+            val movieNode = (item as? Map<*, *>)?.get("movie") as? Map<*, *> ?: continue
+            parseSuggestV2MovieNode(movieNode)?.let { movie ->
+                if (seenIds.add(movie.kpId)) results.add(movie)
+            }
+        }
+
+        return results
+    }
+
+    private fun parseSuggestV2MovieNode(node: Map<*, *>): CatalogMovie? {
+        val typename = (node["__typename"] as? String).orEmpty()
+        if (typename.contains("Person", ignoreCase = true) ||
+            typename.contains("Cinema", ignoreCase = true) ||
+            typename.contains("MovieList", ignoreCase = true)
+        ) {
+            return null
+        }
+
+        val rawId = node["id"]
+        val id = when (rawId) {
+            is Number -> rawId.toLong().takeIf { it > 0 }?.toString()
+            is String -> rawId.trim().takeIf { it.isNotBlank() && it.all(Char::isDigit) }
+            else -> null
+        } ?: return null
+
+        val titleMap = node["title"] as? Map<*, *>
+        val russianTitle = (titleMap?.get("russian") as? String)?.trim().orEmpty()
+        val originalTitle = (titleMap?.get("original") as? String)?.trim().orEmpty()
+        val title = russianTitle.ifBlank { originalTitle }.takeIf { it.isNotBlank() } ?: return null
+
+        val isSeries = typename.contains("Series", ignoreCase = true) ||
+            node["releaseYears"] != null
+
+        val year = (node["productionYear"] as? Number)?.toInt()
+            ?: ((node["releaseYears"] as? List<*>)?.firstOrNull() as? Map<*, *>)
+                ?.let { (it["start"] as? Number)?.toInt() }
+            ?: 0
+
+        val ratingMap = (node["rating"] as? Map<*, *>)?.get("kinopoisk") as? Map<*, *>
+        val rating = (ratingMap?.get("value") as? Number)?.toDouble()?.takeIf { !it.isNaN() } ?: 0.0
+
+        val gallery = node["gallery"] as? Map<*, *>
+        val posters = gallery?.get("posters") as? Map<*, *>
+        val rawAvatar = ((posters?.get("kpVertical") as? Map<*, *>)?.get("avatarsUrl") as? String)
+            ?: ((posters?.get("hdVertical") as? Map<*, *>)?.get("avatarsUrl") as? String)
+        val posterUrl = normalizePosterUrl(rawAvatar) ?: CatalogMovie.defaultPosterUrl(id)
+
+        val curated = findById(id)
+        if (curated != null) {
+            return if (rawAvatar != null) curated.copy(posterUrl = posterUrl) else curated
+        }
+
+        return CatalogMovie(
+            kpId = id,
+            title = title,
+            originalTitle = originalTitle.takeIf { it != title }.orEmpty(),
+            year = year,
+            ratingKp = rating,
+            mediaType = if (isSeries) MediaType.SERIES else MediaType.FILM,
+            genres = listOf(if (isSeries) "Сериал" else "Фильм"),
+            posterUrl = posterUrl,
+            synopsis = "Найдено в каталоге. Нажмите, чтобы открыть во встроенном плеере."
+        )
+    }
+
+    private fun normalizePosterUrl(raw: String?): String? {
+        val trimmed = raw?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        val full = when {
+            trimmed.startsWith("http://") || trimmed.startsWith("https://") -> trimmed
+            trimmed.startsWith("//") -> "https:$trimmed"
+            else -> "https://$trimmed"
+        }
+        return if (full.endsWith("/300x450") || full.endsWith("/600x900") || full.endsWith(".jpg")) {
+            full
+        } else {
+            "$full/300x450"
+        }
+    }
+
+    /**
+     * Parses legacy array-style suggest responses as well as V2 JSON objects.
+     */
+    internal fun parseSuggestResponse(rawJson: String): List<CatalogMovie> {
+        val trimmed = rawJson.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        if (trimmed.startsWith("{")) return parseSuggestV2Response(trimmed)
+
+        val results = mutableListOf<CatalogMovie>()
+        val seenIds = mutableSetOf<String>()
+
+        runCatching {
+            val root = anyListAdapter.fromJson(trimmed) ?: return emptyList()
+            val itemsList = root.getOrNull(1) as? List<*> ?: return emptyList()
+            for (entry in itemsList) {
+                val parsed = when (entry) {
+                    is Map<*, *> -> parseSuggestMap(entry)
+                    is List<*> -> entry.firstNotNullOfOrNull { (it as? Map<*, *>)?.let(::parseSuggestMap) }
+                    else -> null
+                }
+                if (parsed != null && seenIds.add(parsed.kpId)) {
+                    results.add(parsed)
+                }
+            }
+        }
+        return results
+    }
+
+    private fun parseSuggestMap(obj: Map<*, *>): CatalogMovie? {
+        val rawId = obj["id"]
+        val id = when (rawId) {
+            is Number -> rawId.toLong().takeIf { it > 0 }?.toString()
+            is String -> rawId.trim().takeIf { it.isNotBlank() && it.all(Char::isDigit) }
+            else -> null
+        } ?: return null
+
+        val entityType = ((obj["entityType"] as? String).orEmpty().ifBlank {
+            (obj["type"] as? String).orEmpty()
+        }).uppercase()
+        if (entityType.contains("PERSON") || entityType.contains("ACTOR")) return null
+
+        val mediaType = if (
+            entityType.contains("SERIES") ||
+            entityType.contains("TV") ||
+            (obj["isSerial"] as? Boolean == true)
+        ) {
+            MediaType.SERIES
+        } else {
+            MediaType.FILM
+        }
+
+        val title = listOf(obj["title"], obj["rus"], obj["name"])
+            .firstNotNullOfOrNull { (it as? String)?.trim()?.takeIf(String::isNotBlank) }
+            ?: return null
+
+        val original = listOf(obj["originalTitle"], obj["original"])
+            .firstNotNullOfOrNull { (it as? String)?.trim()?.takeIf(String::isNotBlank) }
+            .orEmpty()
+
+        val year = (obj["year"] as? Number)?.toInt()
+            ?: (obj["year"] as? String)?.toIntOrNull()
+            ?: 0
+
+        val rating = (obj["rating"] as? Number)?.toDouble()?.takeIf { !it.isNaN() }
+            ?: (obj["rating"] as? String)?.toDoubleOrNull()
+            ?: 0.0
+
+        val curated = findById(id)
+        if (curated != null) return curated
+
+        return CatalogMovie(
+            kpId = id,
+            title = title,
+            originalTitle = original,
+            year = year,
+            ratingKp = rating,
+            mediaType = mediaType,
+            genres = listOf(if (mediaType == MediaType.SERIES) "Сериал" else "Фильм"),
+            synopsis = "Найдено в каталоге. Нажмите, чтобы открыть во встроенном плеере."
+        )
+    }
+
+    companion object {
+        private val DIRECT_URL_REGEX = Regex("/(film|series)/(\\d+)", RegexOption.IGNORE_CASE)
+        private const val DESKTOP_CHROME_UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+
+        private fun defaultHttpClient(): OkHttpClient {
+            return OkHttpClient.Builder()
+                .connectTimeout(8, TimeUnit.SECONDS)
+                .readTimeout(10, TimeUnit.SECONDS)
+                .build()
+        }
+    }
+}
+
+val CuratedMovieCastByKpId: Map<String, List<MovieCastMember>> = mapOf(
+    "258687" to listOf(
+        MovieCastMember("Мэттью Макконахи", "Купер", "https://commons.wikimedia.org/wiki/Special:FilePath/Matthew%20McConaughey%202025.jpg?width=240"),
+        MovieCastMember("Энн Хэтэуэй", "Амелия Бренд", "https://commons.wikimedia.org/wiki/Special:FilePath/Anne_Hathaway_at_the_2007_Deauville_American_Film_Festival-01A.jpg?width=240"),
+        MovieCastMember("Джессика Честейн", "Мёрф", "https://commons.wikimedia.org/wiki/Special:FilePath/Jessica_Chastain_2015.jpg?width=240"),
+        MovieCastMember("Майкл Кейн", "Проф. Бренд", "https://commons.wikimedia.org/wiki/Special:FilePath/Michael%20Caine%201967%20further%20crop.tif?width=240"),
+        MovieCastMember("Мэтт Деймон", "Доктор Манн", "https://commons.wikimedia.org/wiki/Special:FilePath/MattDamon-byPhilipRomano2.jpg?width=240"),
+        MovieCastMember("Маккензи Фой", "Юная Мёрф", "https://commons.wikimedia.org/wiki/Special:FilePath/Mackenzie%20Foy%20%28cropped%29.jpg?width=240")
+    ),
+    "4540126" to listOf(
+        MovieCastMember("Тимоти Шаламе", "Пол Атрейдес", "https://commons.wikimedia.org/wiki/Special:FilePath/Timoth%C3%A9e_Chalamet-63482_(cropped).jpg?width=240"),
+        MovieCastMember("Зендея", "Чани", "https://commons.wikimedia.org/wiki/Special:FilePath/Zendaya_-_2019_by_Glenn_Francis.jpg?width=240"),
+        MovieCastMember("Ребекка Фергюсон", "Леди Джессика", "https://commons.wikimedia.org/wiki/Special:FilePath/Rebecca_Ferguson_in_2018.jpg?width=240"),
+        MovieCastMember("Хавьер Бардем", "Стилгар", "https://commons.wikimedia.org/wiki/Special:FilePath/Javier_Bardem_at_Berlinale_2020_(cropped).jpg?width=240"),
+        MovieCastMember("Остин Батлер", "Фейд-Раута", "https://commons.wikimedia.org/wiki/Special:FilePath/Austin_Butler_2022.jpg?width=240")
+    ),
+    "4664634" to listOf(
+        MovieCastMember("Киллиан Мёрфи", "Оппенгеймер", "https://commons.wikimedia.org/wiki/Special:FilePath/Cillian_Murphy-2014.jpg?width=240"),
+        MovieCastMember("Эмили Блант", "Китти", "https://commons.wikimedia.org/wiki/Special:FilePath/Emily_Blunt_SAG_Awards_2019.png?width=240"),
+        MovieCastMember("Мэтт Деймон", "Лесли Гровс", "https://commons.wikimedia.org/wiki/Special:FilePath/MattDamon-byPhilipRomano2.jpg?width=240"),
+        MovieCastMember("Роберт Дауни мл.", "Льюис Штраусс", "https://commons.wikimedia.org/wiki/Special:FilePath/Robert_Downey_Jr_2014_Comic_Con_(cropped).jpg?width=240"),
+        MovieCastMember("Флоренс Пью", "Джин Тэтлок", "https://commons.wikimedia.org/wiki/Special:FilePath/Florence_Pugh_-_The_Wonder_-_BFI_London_Film_Festival_2022_(cropped).jpg?width=240")
+    ),
+    "447301" to listOf(
+        MovieCastMember("Леонардо ДиКаприо", "Кобб", "https://commons.wikimedia.org/wiki/Special:FilePath/Leonardo_DiCaprio_2014.jpg?width=240"),
+        MovieCastMember("Джозеф Гордон-Левитт", "Артур", "https://commons.wikimedia.org/wiki/Special:FilePath/Joseph_Gordon-Levitt_TechCrunch_Disrupt_San_Francisco_2019_-_Day_1_(cropped).jpeg?width=240"),
+        MovieCastMember("Том Харди", "Имc", "https://commons.wikimedia.org/wiki/Special:FilePath/Tom_Hardy_by_Gage_Skidmore.jpg?width=240"),
+        MovieCastMember("Марион Котийяр", "Мол", "https://commons.wikimedia.org/wiki/Special:FilePath/Marion_Cotillard_at_2019_Cannes.jpg?width=240"),
+        MovieCastMember("Киллиан Мёрфи", "Фишер", "https://commons.wikimedia.org/wiki/Special:FilePath/Cillian_Murphy-2014.jpg?width=240")
+    ),
+    "111543" to listOf(
+        MovieCastMember("Кристиан Бэйл", "Брюс Уэйн", "https://commons.wikimedia.org/wiki/Special:FilePath/Christian_Bale-7837.jpg?width=240"),
+        MovieCastMember("Хит Леджер", "Джокер", "https://commons.wikimedia.org/wiki/Special:FilePath/Heath_Ledger_(2).jpg?width=240"),
+        MovieCastMember("Гэри Олдман", "Джим Гордон", "https://commons.wikimedia.org/wiki/Special:FilePath/Gary_Oldman_Cannes_2018.jpg?width=240"),
+        MovieCastMember("Майкл Кейн", "Альфред", "https://commons.wikimedia.org/wiki/Special:FilePath/Michael%20Caine%201967%20further%20crop.tif?width=240"),
+        MovieCastMember("Аарон Экхарт", "Харви Дент", "https://commons.wikimedia.org/wiki/Special:FilePath/Aaron_Eckhart_(29830286295)_(cropped).jpg?width=240")
+    ),
+    "361" to listOf(
+        MovieCastMember("Эдвард Нортон", "Рассказчик", "https://commons.wikimedia.org/wiki/Special:FilePath/Edward_Norton_Shankbone_Metropolitan_Opera_2009.jpg?width=240"),
+        MovieCastMember("Брэд Питт", "Тайлер Дёрден", "https://commons.wikimedia.org/wiki/Special:FilePath/Brad_Pitt-69858.jpg?width=240"),
+        MovieCastMember("Хелена Бонем Картер", "Марла Сингер", "https://commons.wikimedia.org/wiki/Special:FilePath/Helena_Bonham_Carter_2011_AA.jpg?width=240"),
+        MovieCastMember("Джаред Лето", "Ангельское Личико", "https://commons.wikimedia.org/wiki/Special:FilePath/Jared_Leto_2016_(cropped).jpg?width=240")
+    ),
+    "435" to listOf(
+        MovieCastMember("Том Хэнкс", "Пол Эджкомб", "https://commons.wikimedia.org/wiki/Special:FilePath/Tom_Hanks_TIFF_2019.jpg?width=240"),
+        MovieCastMember("Майкл Кларк Дункан", "Джон Коффи", "https://commons.wikimedia.org/wiki/Special:FilePath/Michael_Clarke_Duncan_2009.jpg?width=240"),
+        MovieCastMember("Дэвид Морс", "Брут Хауэлл", "https://commons.wikimedia.org/wiki/Special:FilePath/David_Morse_2015.jpg?width=240"),
+        MovieCastMember("Сэм Рокуэлл", "Уильям Уортон", "https://commons.wikimedia.org/wiki/Special:FilePath/Sam_Rockwell_by_Gage_Skidmore.jpg?width=240")
+    ),
+    "404900" to listOf(
+        MovieCastMember("Брайан Крэнстон", "Уолтер Уайт", "https://commons.wikimedia.org/wiki/Special:FilePath/Bryan_Cranston_at_the_2018_Berlin_Film_Festival_(cropped).jpg?width=240"),
+        MovieCastMember("Аарон Пол", "Джесси Пинкман", "https://commons.wikimedia.org/wiki/Special:FilePath/Aaron_Paul_by_Gage_Skidmore_3.jpg?width=240"),
+        MovieCastMember("Анна Ганн", "Скайлер Уайт", "https://commons.wikimedia.org/wiki/Special:FilePath/Anna_Gunn_by_Gage_Skidmore_2.jpg?width=240"),
+        MovieCastMember("Боб Оденкёрк", "Сол Гудман", "https://commons.wikimedia.org/wiki/Special:FilePath/Bob_Odenkirk_by_Gage_Skidmore_2.jpg?width=240")
+    ),
+    "326" to listOf(
+        MovieCastMember("Тим Роббинс", "Энди Дюфрейн", "https://commons.wikimedia.org/wiki/Special:FilePath/Tim_Robbins_2012.jpg?width=240"),
+        MovieCastMember("Морган Фриман", "Рэд", "https://commons.wikimedia.org/wiki/Special:FilePath/Morgan_Freeman_Deauville_2018.jpg?width=240"),
+        MovieCastMember("Боб Гантон", "Сэмюэл Нортон", "https://commons.wikimedia.org/wiki/Special:FilePath/Bob_Gunton_at_the_2009_Tribeca_Film_Festival.jpg?width=240")
+    ),
+    "535341" to listOf(
+        MovieCastMember("Франсуа Клюзе", "Филипп", "https://commons.wikimedia.org/wiki/Special:FilePath/Fran%C3%A7ois_Cluzet_Cannes_2015.jpg?width=240"),
+        MovieCastMember("Омар Си", "Дрисс", "https://commons.wikimedia.org/wiki/Special:FilePath/Omar_Sy_Cannes_2019.jpg?width=240"),
+        MovieCastMember("Анн Ле Ни", "Ивонна", "https://commons.wikimedia.org/wiki/Special:FilePath/Anne_Le_Ny_C%C3%A9sar_2012.jpg?width=240")
+    )
+)
+
+val CuratedKinopoiskCatalog: List<CatalogMovie> = listOf(
+    CatalogMovie(
+        kpId = "258687",
+        title = "Интерстеллар",
+        originalTitle = "Interstellar",
+        year = 2014,
+        ratingKp = 8.6,
+        mediaType = MediaType.FILM,
+        genres = listOf("Фантастика", "Драма", "Приключения"),
+        country = "США, Великобритания",
+        duration = "2 ч 49 мин",
+        synopsis = "Когда засуха, пыльные бури и вымирание растений приводят человечество к продовольственному кризису, коллектив исследователей и учёных отправляется сквозь червоточину в путешествие, чтобы найти планету с подходящими для жизни условиями.",
+        accentHex = 0xFF1A2942,
+        isFeatured = true,
+        isTop250 = true
+    ),
+    CatalogMovie(
+        kpId = "4540126",
+        title = "Дюна: Часть вторая",
+        originalTitle = "Dune: Part Two",
+        year = 2024,
+        ratingKp = 8.2,
+        mediaType = MediaType.FILM,
+        genres = listOf("Фантастика", "Боевик", "Драма"),
+        country = "США, Канада",
+        duration = "2 ч 46 мин",
+        synopsis = "Герцог Пол Атрейдес присоединяется к фременам, чтобы стать Муад'Дибом, одновременно пытаясь остановить наступление галактической войны и отомстить заговорщикам, уничтожившим его семью.",
+        accentHex = 0xFF4A250C,
+        isFeatured = true,
+        isNewRelease = true,
+        isTop250 = true
+    ),
+    CatalogMovie(
+        kpId = "4664634",
+        title = "Оппенгеймер",
+        originalTitle = "Oppenheimer",
+        year = 2023,
+        ratingKp = 8.1,
+        mediaType = MediaType.FILM,
+        genres = listOf("Драма", "Биография", "История"),
+        country = "США, Великобритания",
+        duration = "3 ч 00 мин",
+        synopsis = "История жизни американского физика-теоретика Роберта Оппенгеймера, который во времена Второй мировой войны руководил Манхэттенским проектом — секретными разработками ядерного оружия.",
+        accentHex = 0xFF4F1D0E,
+        isFeatured = true,
+        isNewRelease = true,
+        isTop250 = true
+    ),
+    CatalogMovie(
+        kpId = "447301",
+        title = "Начало",
+        originalTitle = "Inception",
+        year = 2010,
+        ratingKp = 8.7,
+        mediaType = MediaType.FILM,
+        genres = listOf("Фантастика", "Триллер", "Боевик"),
+        country = "США, Великобритания",
+        duration = "2 ч 28 мин",
+        synopsis = "Кобб — талантливый вор, лучший из лучших в опасном искусстве извлечения: он крадёт ценные секреты из глубин подсознания во время сна, когда человеческий разум наиболее уязвим.",
+        accentHex = 0xFF142738,
+        isTop250 = true
+    ),
+    CatalogMovie(
+        kpId = "435",
+        title = "Зелёная миля",
+        originalTitle = "The Green Mile",
+        year = 1999,
+        ratingKp = 9.1,
+        mediaType = MediaType.FILM,
+        genres = listOf("Драма", "Фэнтези", "Криминал"),
+        country = "США",
+        duration = "3 ч 09 мин",
+        synopsis = "Пол Эджкомб — начальник блока смертников в тюрьме «Холодная гора», каждый из узников которого однажды проходит «зелёную милю» по пути к месту казни. Но появление гиганта Джона Коффи меняет всё.",
+        accentHex = 0xFF123026,
+        isTop250 = true
+    ),
+    CatalogMovie(
+        kpId = "326",
+        title = "Побег из Шоушенка",
+        originalTitle = "The Shawshank Redemption",
+        year = 1994,
+        ratingKp = 9.1,
+        mediaType = MediaType.FILM,
+        genres = listOf("Драма"),
+        country = "США",
+        duration = "2 ч 22 мин",
+        synopsis = "Бухгалтер Энди Дюфрейн обвинён в убийстве собственной жены и её любовника. Оказавшись в тюрьме под названием Шоушенк, он сталкивается с жестокостью и беззаконием, но не теряет надежды.",
+        accentHex = 0xFF2B2219,
+        isTop250 = true
+    ),
+    CatalogMovie(
+        kpId = "535341",
+        title = "1+1",
+        originalTitle = "Intouchables",
+        year = 2011,
+        ratingKp = 8.8,
+        mediaType = MediaType.FILM,
+        genres = listOf("Драма", "Комедия"),
+        country = "Франция",
+        duration = "1 ч 52 мин",
+        synopsis = "Пострадав в результате несчастного случая, богатый аристократ Филипп нанимает в помощники человека, который менее всего подходит для этой работы, — молодого жителя предместья Дрисса.",
+        accentHex = 0xFF332614,
+        isTop250 = true
+    ),
+    CatalogMovie(
+        kpId = "111543",
+        title = "Тёмный рыцарь",
+        originalTitle = "The Dark Knight",
+        year = 2008,
+        ratingKp = 8.5,
+        mediaType = MediaType.FILM,
+        genres = listOf("Боевик", "Триллер", "Криминал"),
+        country = "США, Великобритания",
+        duration = "2 ч 32 мин",
+        synopsis = "Бэтмен поднимает ставки в войне с криминалом. С помощью лейтенанта Джима Гордона и прокурора Харви Дента он намерен очистить улицы Готэма, пока на арену не выходит Джокер.",
+        accentHex = 0xFF161D2E,
+        isTop250 = true
+    ),
+    CatalogMovie(
+        kpId = "404900",
+        title = "Во все тяжкие",
+        originalTitle = "Breaking Bad",
+        year = 2008,
+        ratingKp = 8.9,
+        mediaType = MediaType.SERIES,
+        genres = listOf("Криминал", "Драма", "Триллер"),
+        country = "США",
+        duration = "5 сезонов",
+        synopsis = "Школьный учитель химии Уолтер Уайт узнаёт, что болен раком лёгких. Учитывая сложное финансовое состояние дел семьи, он решает использовать свои знания химии ради будущего близких.",
+        accentHex = 0xFF143322,
+        isFeatured = true,
+        isTop250 = true
+    ),
+    CatalogMovie(
+        kpId = "464963",
+        title = "Игра престолов",
+        originalTitle = "Game of Thrones",
+        year = 2011,
+        ratingKp = 9.0,
+        mediaType = MediaType.SERIES,
+        genres = listOf("Фэнтези", "Драма", "Приключения"),
+        country = "США, Великобритания",
+        duration = "8 сезонов",
+        synopsis = "К концу подходит время благоденствия, и лето, длившееся почти десятилетие, угасает. Вокруг средоточия власти Семи королевств, Железного трона, зреет заговор.",
+        accentHex = 0xFF281938,
+        isTop250 = true
+    ),
+    CatalogMovie(
+        kpId = "4445150",
+        title = "Аркейн",
+        originalTitle = "Arcane: League of Legends",
+        year = 2021,
+        ratingKp = 8.7,
+        mediaType = MediaType.SERIES,
+        genres = listOf("Аниме", "Фантастика", "Боевик", "Драма"),
+        country = "США, Франция",
+        duration = "2 сезона",
+        synopsis = "История разворачивается в утопическом Пилтовере и угнетённом подземном Зауне, рассказывая о становлении двух легендарных сестёр — Вай и Джинкс.",
+        accentHex = 0xFF2D1645,
+        isNewRelease = true,
+        isTop250 = true
+    ),
+    CatalogMovie(
+        kpId = "502838",
+        title = "Шерлок",
+        originalTitle = "Sherlock",
+        year = 2010,
+        ratingKp = 8.9,
+        mediaType = MediaType.SERIES,
+        genres = listOf("Детектив", "Триллер", "Драма"),
+        country = "Великобритания",
+        duration = "4 сезона",
+        synopsis = "События разворачиваются в наши дни. Ветеран войны Джон Ватсон знакомится с гениальным и эксцентричным консультантом-детективом Шерлоком Холмсом.",
+        accentHex = 0xFF16273B,
+        isTop250 = true
+    ),
+    CatalogMovie(
+        kpId = "915196",
+        title = "Очень странные дела",
+        originalTitle = "Stranger Things",
+        year = 2016,
+        ratingKp = 8.4,
+        mediaType = MediaType.SERIES,
+        genres = listOf("Фантастика", "Триллер", "Драма"),
+        country = "США",
+        duration = "4 сезона",
+        synopsis = "1980-е годы, тихий провинциальный американский городок. Благоприятное течение местной жизни нарушает загадочное исчезновение подростка по имени Уилл.",
+        accentHex = 0xFF3E101E,
+        isTop250 = true
+    ),
+    CatalogMovie(
+        kpId = "1143242",
+        title = "Джентльмены",
+        originalTitle = "The Gentlemen",
+        year = 2019,
+        ratingKp = 8.6,
+        mediaType = MediaType.FILM,
+        genres = listOf("Криминал", "Комедия", "Боевик"),
+        country = "Великобритания, США",
+        duration = "1 ч 53 мин",
+        synopsis = "Один ушлый американец ещё со студенческих лет приторговывал запрещёнными веществами, а теперь придумал схему нелегального обогащения с использованием поместий обедневшей английской аристократии.",
+        accentHex = 0xFF362413,
+        isTop250 = true
+    ),
+    CatalogMovie(
+        kpId = "462682",
+        title = "Волк с Уолл-стрит",
+        originalTitle = "The Wolf of Wall Street",
+        year = 2013,
+        ratingKp = 8.0,
+        mediaType = MediaType.FILM,
+        genres = listOf("Комедия", "Драма", "Криминал"),
+        country = "США",
+        duration = "3 ч 00 мин",
+        synopsis = "1987 год. Джордан Белфорт становится брокером в успешном инвестиционном банке, но вскоре банк закрывается после обвала индекса Доу-Джонса, и Джордан создаёт собственную империю.",
+        accentHex = 0xFF3D2C0F,
+        isTop250 = true
+    ),
+    CatalogMovie(
+        kpId = "301",
+        title = "Матрица",
+        originalTitle = "The Matrix",
+        year = 1999,
+        ratingKp = 8.5,
+        mediaType = MediaType.FILM,
+        genres = listOf("Фантастика", "Боевик"),
+        country = "США, Австралия",
+        duration = "2 ч 16 мин",
+        synopsis = "Жизнь Томаса Андерсона разделена на две части: днём он самый обычный офисный работник, а ночью превращается в хакера по имени Нео, которому предстоит узнать правду о реальности.",
+        accentHex = 0xFF0C2E1E,
+        isTop250 = true
+    ),
+    CatalogMovie(
+        kpId = "361",
+        title = "Бойцовский клуб",
+        originalTitle = "Fight Club",
+        year = 1999,
+        ratingKp = 8.7,
+        mediaType = MediaType.FILM,
+        genres = listOf("Триллер", "Драма", "Криминал"),
+        country = "США, Германия",
+        duration = "2 ч 19 мин",
+        synopsis = "Сотрудник страховой компании страдает хронической бессонницей и отчаянно пытается вырваться из мучительно скучной жизни. Однажды в командировке он встречает Тайлера Дёрдена.",
+        accentHex = 0xFF3A1221,
+        isTop250 = true
+    ),
+    CatalogMovie(
+        kpId = "370",
+        title = "Унесённые призраками",
+        originalTitle = "Sen to Chihiro no kamikakushi",
+        year = 2001,
+        ratingKp = 8.5,
+        mediaType = MediaType.FILM,
+        genres = listOf("Аниме", "Фэнтези", "Приключения"),
+        country = "Япония",
+        duration = "2 ч 05 мин",
+        synopsis = "Тихиро с мамой и папой переезжают в новый дом. Заблудившись по дороге, они оказываются в странном пустынном городе, который с наступлением сумерек оживает и наполняется духами.",
+        accentHex = 0xFF10333B,
+        isTop250 = true
+    ),
+    CatalogMovie(
+        kpId = "749374",
+        title = "Атака титанов",
+        originalTitle = "Shingeki no Kyojin",
+        year = 2013,
+        ratingKp = 8.7,
+        mediaType = MediaType.SERIES,
+        genres = listOf("Аниме", "Фантастика", "Боевик", "Драма"),
+        country = "Япония",
+        duration = "4 сезона",
+        synopsis = "Уже много лет человечество ведёт борьбу с титанами — огромными существами, которые не обладают особым интеллектом, но едят людей и получают от этого удовольствие.",
+        accentHex = 0xFF3B1A16,
+        isTop250 = true
+    ),
+    CatalogMovie(
+        kpId = "328",
+        title = "Властелин колец: Братство Кольца",
+        originalTitle = "The Lord of the Rings",
+        year = 2001,
+        ratingKp = 8.6,
+        mediaType = MediaType.FILM,
+        genres = listOf("Фэнтези", "Приключения", "Драма"),
+        country = "Новая Зеландия, США",
+        duration = "2 ч 58 мин",
+        synopsis = "Сказания о Средиземье — это хроника Великой войны за Кольцо, длившейся не одну тысячу лет. Тот, кто владел Кольцом, получал неограниченную власть, но обязан был служить злу.",
+        accentHex = 0xFF382B0E,
+        isTop250 = true
+    ),
+    CatalogMovie(
+        kpId = "1115471",
+        title = "Мастер и Маргарита",
+        originalTitle = "Master i Margarita",
+        year = 2024,
+        ratingKp = 7.9,
+        mediaType = MediaType.FILM,
+        genres = listOf("Драма", "Фэнтези"),
+        country = "Россия",
+        duration = "2 ч 37 мин",
+        synopsis = "Москва, 1930-е годы. Известный писатель на взлёте своей карьеры внезапно оказывается в центре литературного скандала, но встреча с Маргаритой и таинственным Воландом меняет его судьбу.",
+        accentHex = 0xFF3D1418,
+        isNewRelease = true
+    ),
+    CatalogMovie(
+        kpId = "5304403",
+        title = "Слово пацана. Кровь на асфальте",
+        originalTitle = "Slovo patsana",
+        year = 2023,
+        ratingKp = 8.3,
+        mediaType = MediaType.SERIES,
+        genres = listOf("Драма", "Криминал"),
+        country = "Россия",
+        duration = "1 сезон",
+        synopsis = "Конец 1980-х. Пока родители борются за выживание, брошенные всеми дети сбиваются в уличные стаи и «бьются за асфальт». История о дружбе, выборе и цене уличных законов.",
+        accentHex = 0xFF28222E,
+        isNewRelease = true
+    ),
+    CatalogMovie(
+        kpId = "409424",
+        title = "Дюна",
+        originalTitle = "Dune",
+        year = 2021,
+        ratingKp = 7.7,
+        mediaType = MediaType.FILM,
+        genres = listOf("Фантастика", "Приключения", "Драма"),
+        country = "США, Канада",
+        duration = "2 ч 35 мин",
+        synopsis = "Наследник знаменитого дома Атрейдесов Пол отправляется вместе с семьёй на одну из самых опасных планет во Вселенной — Арракис. Здесь нет ничего, кроме песка, палящего солнца и гигантских чудовищ.",
+        accentHex = 0xFF472C12,
+        isNewRelease = true
+    ),
+    CatalogMovie(
+        kpId = "77044",
+        title = "Друзья",
+        originalTitle = "Friends",
+        year = 1994,
+        ratingKp = 9.2,
+        mediaType = MediaType.SERIES,
+        genres = listOf("Комедия", "Мелодрама"),
+        country = "США",
+        duration = "10 сезонов",
+        synopsis = "Шестеро друзей — Рэйчел, Моника, Фиби, Джоуи, Чендлер и Росс — живут по соседству в Нью-Йорке, вместе справляются с жизненными трудностями, влюбляются и делятся секретами.",
+        accentHex = 0xFF291A3B,
+        isTop250 = true
+    )
+)
+
+/**
+ * Repairs previously cached Room/Firestore movie records that were saved under
+ * old mismatched curated Kinopoisk IDs (e.g., Dune 2 saved under Joker's ID 1048334,
+ * Arcane under Spider-Man's ID 1309570/1008445, or Slovo Patsana under 5079095).
+ * Checks both ID and title so legitimately saved Joker / Spider-Man records are untouched.
+ */
+fun repairLegacyCuratedMovie(kpId: String, title: String): CatalogMovie? {
+    val normalized = title.trim().lowercase()
+    val fixedId = when {
+        kpId == "1048334" && (normalized.contains("дюна") || normalized.contains("dune")) -> "4540126"
+        (kpId == "1309570" || kpId == "1008445") && (normalized.contains("аркейн") || normalized.contains("arcane")) -> "4445150"
+        kpId == "5079095" && (normalized.contains("слово пацана") || normalized.contains("slovo patsana")) -> "5304403"
+        else -> null
+    } ?: return null
+    return CuratedKinopoiskCatalog.firstOrNull { it.kpId == fixedId }?.let { movie ->
+        val cast = CuratedMovieCastByKpId[movie.kpId].orEmpty()
+        if (cast.isNotEmpty()) movie.copy(cast = cast) else movie
+    }
+}

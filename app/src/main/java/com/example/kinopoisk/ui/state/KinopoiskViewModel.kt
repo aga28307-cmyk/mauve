@@ -1,0 +1,1641 @@
+package com.example.kinopoisk.ui.state
+
+import android.app.Application
+import android.content.Context
+import android.net.Uri
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.kinopoisk.data.AiModelOption
+import com.example.kinopoisk.data.AiMovieAdvisorService
+import com.example.kinopoisk.data.AudioTrackPreset
+import com.example.kinopoisk.data.CatalogFilter
+import com.example.kinopoisk.data.CatalogMovie
+import com.example.kinopoisk.data.CatalogRepository
+import com.example.kinopoisk.data.DetectedPlayerTrack
+import com.example.kinopoisk.data.PlaybackProgress
+import com.example.kinopoisk.data.PlaybackSpeed
+import com.example.kinopoisk.data.PlayerMirror
+import com.example.kinopoisk.data.RecommendationBasis
+import com.example.kinopoisk.data.ScreenshotOcrService
+import com.example.kinopoisk.data.VideoQuality
+import com.example.kinopoisk.data.WatchedItem
+import com.example.kinopoisk.data.WishlistFilter
+import com.example.kinopoisk.data.WishlistItem
+import com.example.kinopoisk.data.auth.FirebaseAuthService
+import com.example.kinopoisk.data.auth.GoogleSignInCancelledException
+import com.example.kinopoisk.data.auth.GoogleSignInHelper
+import com.example.kinopoisk.data.local.MauveDatabase
+import com.example.kinopoisk.data.local.RoomLocalUserStore
+import com.example.kinopoisk.data.sync.FirestoreCloudSyncRemote
+import com.example.kinopoisk.data.sync.MauveUserSyncRepository
+import com.example.kinopoisk.data.update.ApkInstallResult
+import com.example.kinopoisk.data.update.AppUpdateService
+import com.example.kinopoisk.data.update.AppUpdateState
+import com.example.kinopoisk.data.update.AppUpdateStatus
+import com.example.kinopoisk.data.update.UpdateCheckResult
+import com.example.kinopoisk.data.update.UpdateSourceType
+import com.example.kinopoisk.domain.MediaType
+import com.example.kinopoisk.domain.WishlistTextParser
+import com.example.kinopoisk.ui.theme.AppAccentColor
+import com.example.kinopoisk.ui.theme.AppThemePreset
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import java.util.UUID
+import kotlin.math.abs
+
+private val Context.kinoDataStore by preferencesDataStore(name = "kinopoisk_prefs")
+
+class KinopoiskViewModel(application: Application) : AndroidViewModel(application) {
+
+    // Legacy DataStore keys kept for one-time Room migration so existing users keep all data
+    private val favoriteMoviesKey = stringPreferencesKey("favorite_movies_v2")
+    private val likedMoviesKey = stringPreferencesKey("liked_movies_v1")
+    private val recentMoviesKey = stringPreferencesKey("recent_movies_v2")
+    private val wishlistKey = stringPreferencesKey("wishlist_items_v1")
+    private val watchedKey = stringPreferencesKey("watched_items_v1")
+    private val progressKey = stringPreferencesKey("playback_progress_v1")
+    private val roomMigrationDoneKey = booleanPreferencesKey("room_migration_v1_done")
+
+    // App UI & AI preferences (stored in DataStore)
+    private val onboardingDoneKey = booleanPreferencesKey("onboarding_completed_v1")
+    private val recBasisKey = stringPreferencesKey("recommendation_basis_v1")
+    private val aiModelKey = stringPreferencesKey("ai_model_v1")
+    private val geminiApiKeyPref = stringPreferencesKey("gemini_api_key_v1")
+    private val themePresetKey = stringPreferencesKey("app_theme_preset_v1")
+    private val accentColorKey = stringPreferencesKey("app_accent_color_v1")
+    private val winterModeKey = booleanPreferencesKey("winter_mode_enabled_v1")
+    private val updateSourceKey = stringPreferencesKey("app_update_source_v1")
+    private val updateGithubRepoKey = stringPreferencesKey("app_update_github_repo_v1")
+    private val updateCustomUrlKey = stringPreferencesKey("app_update_custom_url_v1")
+    private val updateAutoCheckKey = booleanPreferencesKey("app_update_auto_check_v1")
+    private val updateDismissedVersionKey = stringPreferencesKey("app_update_dismissed_ver_v1")
+
+    private val catalogRepository = CatalogRepository()
+    private val ocrService = ScreenshotOcrService()
+    private val aiAdvisorService = AiMovieAdvisorService(catalogRepository)
+    private val appUpdateService = AppUpdateService()
+    private val watchedDateFormatter = DateTimeFormatter.ofPattern("d MMM", Locale.forLanguageTag("ru"))
+
+    private val database = MauveDatabase.getInstance(application)
+    private val syncRepository = MauveUserSyncRepository(
+        localStore = RoomLocalUserStore(database.mauveDao()),
+        authService = FirebaseAuthService(),
+        cloudRemote = FirestoreCloudSyncRemote(),
+        scope = viewModelScope
+    )
+
+    private val _uiState = MutableStateFlow(
+        KinopoiskUiState(
+            allCatalogMovies = catalogRepository.getAllCuratedMovies(),
+            filteredLocalMovies = catalogRepository.getAllCuratedMovies()
+        )
+    )
+    val uiState: StateFlow<KinopoiskUiState> = _uiState.asStateFlow()
+
+    private var onlineSearchJob: Job? = null
+    private var updateDownloadJob: Job? = null
+    private val searchingWishlistIds = MutableStateFlow<Set<String>>(emptySet())
+    private var lastPersistedProgressSeconds: MutableMap<String, Long> = mutableMapOf()
+
+    init {
+        observeSyncAndLocalDatabase()
+        loadPreferencesAndMigrateLegacyData()
+    }
+
+    private fun observeSyncAndLocalDatabase() {
+        viewModelScope.launch {
+            syncRepository.currentUser.collect { user ->
+                _uiState.update { it.copy(authUser = user) }
+            }
+        }
+
+        viewModelScope.launch {
+            syncRepository.syncState.collect { sync ->
+                _uiState.update { it.copy(syncState = sync) }
+            }
+        }
+
+        viewModelScope.launch {
+            syncRepository.observeActiveMovies().collect { records ->
+                val favorites = records
+                    .filter { it.isFavorite }
+                    .sortedByDescending { it.updatedAtEpochMs }
+                    .map { it.toCatalogMovie(catalogRepository::findById) }
+
+                val liked = records
+                    .filter { it.isLiked }
+                    .sortedByDescending { it.updatedAtEpochMs }
+                    .map { it.toCatalogMovie(catalogRepository::findById) }
+
+                val watched = records
+                    .filter { it.isWatched }
+                    .sortedByDescending { it.updatedAtEpochMs }
+                    .map { it.toWatchedItem(catalogRepository::findById) }
+
+                val recent = records
+                    .filter { it.lastPlayedAtEpochMs > 0L }
+                    .sortedByDescending { it.lastPlayedAtEpochMs }
+                    .take(12)
+                    .map { it.toCatalogMovie(catalogRepository::findById) }
+
+                val ratings = records
+                    .mapNotNull { rec -> rec.userRating?.takeIf { it in 1..10 }?.let { rec.kpId to it } }
+                    .toMap()
+
+                _uiState.update {
+                    it.copy(
+                        favoriteMovies = favorites,
+                        likedMovies = liked,
+                        watchedItems = watched,
+                        recentlyWatched = recent,
+                        userRatings = ratings
+                    )
+                }
+            }
+        }
+
+        viewModelScope.launch {
+            syncRepository.observeActiveWishlist().collect { records ->
+                val activeSearching = searchingWishlistIds.value
+                val items = records.map { rec ->
+                    rec.toWishlistItem(catalogRepository::findById).copy(
+                        isSearching = rec.itemId in activeSearching
+                    )
+                }
+                _uiState.update { it.copy(wishlistItems = items) }
+            }
+        }
+
+        viewModelScope.launch {
+            syncRepository.observeActiveProgress().collect { records ->
+                val map = records.associate { it.kpId to it.toPlaybackProgress() }
+                map.forEach { (id, p) ->
+                    lastPersistedProgressSeconds[id] = p.positionSeconds
+                }
+                _uiState.update { it.copy(playbackProgressMap = map) }
+            }
+        }
+    }
+
+    private fun loadPreferencesAndMigrateLegacyData() {
+        viewModelScope.launch {
+            runCatching {
+                val appContext = getApplication<Application>()
+                val loaded = withContext(Dispatchers.IO) {
+                    val prefs = appContext.kinoDataStore.data.first()
+                    val migrationDone = prefs[roomMigrationDoneKey] ?: false
+                    val onboardingDone = prefs[onboardingDoneKey] ?: false
+                    val savedBasis = prefs[recBasisKey]?.let {
+                        runCatching { RecommendationBasis.valueOf(it) }.getOrNull()
+                    } ?: RecommendationBasis.WATCHED
+                    val savedAiModel = prefs[aiModelKey]?.let {
+                        runCatching { AiModelOption.valueOf(it) }.getOrNull()
+                    } ?: AiModelOption.BUILT_IN_SEMANTIC
+                    val savedGeminiKey = prefs[geminiApiKeyPref].orEmpty()
+                    val savedThemePreset = prefs[themePresetKey]?.let {
+                        runCatching { AppThemePreset.valueOf(it) }.getOrNull()
+                    } ?: AppThemePreset.MAUVE
+                    val savedAccentColor = prefs[accentColorKey]?.let {
+                        runCatching { AppAccentColor.valueOf(it) }.getOrNull()
+                    } ?: AppAccentColor.MAUVE
+                    val savedWinterMode = prefs[winterModeKey] ?: true
+                    val savedUpdateSource = prefs[updateSourceKey]?.let {
+                        runCatching { UpdateSourceType.valueOf(it) }.getOrNull()
+                    } ?: UpdateSourceType.AUTO
+                    val savedGithubRepo = prefs[updateGithubRepoKey]
+                        ?.takeIf { it.isNotBlank() }
+                        ?: AppUpdateState.DEFAULT_GITHUB_REPO
+                    val savedCustomUpdateUrl = prefs[updateCustomUrlKey].orEmpty()
+                    val savedAutoCheckUpdates = prefs[updateAutoCheckKey] ?: true
+                    val savedDismissedVer = prefs[updateDismissedVersionKey].orEmpty()
+
+                    if (!migrationDone) {
+                        val rawFavorites = prefs[favoriteMoviesKey]
+                        val rawLiked = prefs[likedMoviesKey]
+                        val rawRecent = prefs[recentMoviesKey]
+                        val rawWishlist = prefs[wishlistKey]
+                        val rawWatched = prefs[watchedKey]
+                        val rawProgress = prefs[progressKey]
+
+                        val favorites = if (rawFavorites != null) {
+                            decodeMovies(rawFavorites)
+                        } else {
+                            catalogRepository.getAllCuratedMovies().take(2)
+                        }
+                        val liked = if (rawLiked != null) {
+                            decodeMovies(rawLiked)
+                        } else {
+                            catalogRepository.getAllCuratedMovies().take(1)
+                        }
+                        val recent = rawRecent?.let(::decodeMovies).orEmpty()
+                        val wishlist = if (rawWishlist != null) {
+                            decodeWishlist(rawWishlist)
+                        } else {
+                            DefaultSampleWishlist
+                        }
+                        val watched = if (rawWatched != null) {
+                            decodeWatched(rawWatched)
+                        } else {
+                            DefaultSampleWatched
+                        }
+                        val progressMap = rawProgress?.let(::decodeProgressMap).orEmpty()
+
+                        syncRepository.importLegacyDataIfEmpty(
+                            favorites = favorites,
+                            liked = liked,
+                            recent = recent,
+                            wishlist = wishlist,
+                            watched = watched,
+                            progressMap = progressMap
+                        )
+                        appContext.kinoDataStore.edit { it[roomMigrationDoneKey] = true }
+                    }
+
+                    KinopoiskUiState(
+                        themePreset = savedThemePreset,
+                        accentColor = savedAccentColor,
+                        isWinterModeEnabled = savedWinterMode,
+                        showOnboarding = !onboardingDone,
+                        recommendationBasis = savedBasis,
+                        selectedAiModel = savedAiModel,
+                        geminiApiKey = savedGeminiKey,
+                        appUpdate = AppUpdateState(
+                            sourceType = savedUpdateSource,
+                            githubRepo = savedGithubRepo,
+                            customManifestUrl = savedCustomUpdateUrl,
+                            autoCheckOnLaunch = savedAutoCheckUpdates,
+                            dismissedVersionName = savedDismissedVer
+                        )
+                    )
+                }
+
+                _uiState.update {
+                    it.copy(
+                        themePreset = loaded.themePreset,
+                        accentColor = loaded.accentColor,
+                        isWinterModeEnabled = loaded.isWinterModeEnabled,
+                        showOnboarding = loaded.showOnboarding,
+                        recommendationBasis = loaded.recommendationBasis,
+                        selectedAiModel = loaded.selectedAiModel,
+                        geminiApiKey = loaded.geminiApiKey,
+                        appUpdate = loaded.appUpdate
+                    )
+                }
+
+                syncRepository.attachSessionIfSignedIn()
+                if (loaded.appUpdate.autoCheckOnLaunch) {
+                    checkForAppUpdates(silent = true)
+                }
+            }
+        }
+    }
+
+    // ========================
+    // In-App Update System (Firebase Firestore + GitHub Releases + Custom JSON + APK Installer)
+    // ========================
+
+    fun setUpdateSheetOpen(open: Boolean) {
+        _uiState.update {
+            it.copy(appUpdate = it.appUpdate.copy(isUpdateSheetOpen = open))
+        }
+        if (open) {
+            val st = _uiState.value.appUpdate.status
+            if (st == AppUpdateStatus.IDLE || st == AppUpdateStatus.ERROR) {
+                checkForAppUpdates(silent = false)
+            }
+        }
+    }
+
+    fun checkForAppUpdates(silent: Boolean = false) {
+        viewModelScope.launch {
+            val current = _uiState.value.appUpdate
+            if (current.status == AppUpdateStatus.DOWNLOADING || current.status == AppUpdateStatus.CHECKING) {
+                return@launch
+            }
+            if (!silent) {
+                _uiState.update {
+                    it.copy(
+                        appUpdate = it.appUpdate.copy(
+                            status = AppUpdateStatus.CHECKING,
+                            errorMessage = null,
+                            statusHint = null
+                        )
+                    )
+                }
+            }
+
+            val result = appUpdateService.checkForUpdates(
+                currentVersionName = current.currentVersionName,
+                currentVersionCode = current.currentVersionCode,
+                sourceType = current.sourceType,
+                githubRepo = current.githubRepo,
+                customManifestUrl = current.customManifestUrl
+            )
+            val now = System.currentTimeMillis()
+            _uiState.update { state ->
+                val upd = state.appUpdate
+                val next = when (result) {
+                    is UpdateCheckResult.UpdateAvailable -> upd.copy(
+                        status = AppUpdateStatus.AVAILABLE,
+                        availableRelease = result.release,
+                        errorMessage = null,
+                        statusHint = null,
+                        lastCheckedAtMs = now
+                    )
+                    is UpdateCheckResult.UpToDate -> upd.copy(
+                        status = AppUpdateStatus.UP_TO_DATE,
+                        availableRelease = null,
+                        errorMessage = null,
+                        statusHint = "Источник: ${result.checkedSource}",
+                        lastCheckedAtMs = now
+                    )
+                    is UpdateCheckResult.NotConfigured -> if (silent) {
+                        upd.copy(lastCheckedAtMs = now)
+                    } else {
+                        upd.copy(
+                            status = AppUpdateStatus.IDLE,
+                            availableRelease = null,
+                            errorMessage = null,
+                            statusHint = result.hint,
+                            lastCheckedAtMs = now
+                        )
+                    }
+                    is UpdateCheckResult.Failed -> if (silent) {
+                        upd
+                    } else {
+                        upd.copy(
+                            status = AppUpdateStatus.ERROR,
+                            errorMessage = result.message,
+                            lastCheckedAtMs = now
+                        )
+                    }
+                }
+                state.copy(appUpdate = next)
+            }
+        }
+    }
+
+    fun startUpdateDownloadAndInstall() {
+        val release = _uiState.value.appUpdate.availableRelease ?: return
+        if (release.downloadUrl.isBlank()) return
+        if (!release.isDirectApk) {
+            openUpdateReleaseInBrowser()
+            return
+        }
+
+        updateDownloadJob?.cancel()
+        updateDownloadJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    appUpdate = it.appUpdate.copy(
+                        status = AppUpdateStatus.DOWNLOADING,
+                        downloadProgress = 0f,
+                        downloadedBytes = 0L,
+                        totalBytes = release.fileSizeBytes,
+                        errorMessage = null
+                    )
+                )
+            }
+
+            val appContext = getApplication<Application>()
+            val downloadResult = appUpdateService.downloadApk(
+                context = appContext,
+                release = release
+            ) { downloaded, total, progress ->
+                _uiState.update { state ->
+                    state.copy(
+                        appUpdate = state.appUpdate.copy(
+                            downloadedBytes = downloaded,
+                            totalBytes = total,
+                            downloadProgress = progress
+                        )
+                    )
+                }
+            }
+
+            downloadResult.onSuccess { apkFile ->
+                _uiState.update {
+                    it.copy(
+                        appUpdate = it.appUpdate.copy(
+                            status = AppUpdateStatus.READY_TO_INSTALL,
+                            downloadedFilePath = apkFile.absolutePath,
+                            downloadProgress = 1f,
+                            errorMessage = null
+                        )
+                    )
+                }
+                installDownloadedUpdate()
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        appUpdate = it.appUpdate.copy(
+                            status = AppUpdateStatus.ERROR,
+                            errorMessage = err.message ?: "Не удалось скачать APK"
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelUpdateDownload() {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        _uiState.update {
+            it.copy(
+                appUpdate = it.appUpdate.copy(
+                    status = if (it.appUpdate.availableRelease != null) {
+                        AppUpdateStatus.AVAILABLE
+                    } else {
+                        AppUpdateStatus.IDLE
+                    },
+                    downloadProgress = 0f,
+                    downloadedBytes = 0L
+                )
+            )
+        }
+    }
+
+    fun installDownloadedUpdate() {
+        val path = _uiState.value.appUpdate.downloadedFilePath ?: return
+        val file = java.io.File(path)
+        val appContext = getApplication<Application>()
+        when (val result = appUpdateService.installDownloadedApk(appContext, file)) {
+            ApkInstallResult.InstallerLaunched -> {
+                _uiState.update {
+                    it.copy(appUpdate = it.appUpdate.copy(status = AppUpdateStatus.READY_TO_INSTALL, errorMessage = null))
+                }
+            }
+            ApkInstallResult.NeedsInstallPermission -> {
+                _uiState.update {
+                    it.copy(appUpdate = it.appUpdate.copy(status = AppUpdateStatus.NEEDS_PERMISSION, errorMessage = null))
+                }
+            }
+            is ApkInstallResult.Failed -> {
+                _uiState.update {
+                    it.copy(appUpdate = it.appUpdate.copy(status = AppUpdateStatus.ERROR, errorMessage = result.reason))
+                }
+            }
+        }
+    }
+
+    fun openUpdateReleaseInBrowser() {
+        val url = _uiState.value.appUpdate.availableRelease?.downloadUrl ?: return
+        appUpdateService.openReleasePageInBrowser(getApplication(), url)
+    }
+
+    fun dismissUpdateBanner() {
+        val ver = _uiState.value.appUpdate.availableRelease?.versionName ?: return
+        _uiState.update {
+            it.copy(appUpdate = it.appUpdate.copy(dismissedVersionName = ver))
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                getApplication<Application>().kinoDataStore.edit { it[updateDismissedVersionKey] = ver }
+            }
+        }
+    }
+
+    fun setUpdateSourceType(sourceType: UpdateSourceType) {
+        _uiState.update {
+            it.copy(appUpdate = it.appUpdate.copy(sourceType = sourceType))
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                getApplication<Application>().kinoDataStore.edit { it[updateSourceKey] = sourceType.name }
+            }
+        }
+    }
+
+    fun saveUpdateSourceConfig(githubRepo: String, customManifestUrl: String) {
+        val cleanRepo = AppUpdateService.normalizeGithubRepo(githubRepo).ifBlank { githubRepo.trim() }
+        val cleanUrl = customManifestUrl.trim()
+        _uiState.update {
+            it.copy(
+                appUpdate = it.appUpdate.copy(
+                    githubRepo = cleanRepo,
+                    customManifestUrl = cleanUrl
+                )
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                getApplication<Application>().kinoDataStore.edit {
+                    it[updateGithubRepoKey] = cleanRepo
+                    it[updateCustomUrlKey] = cleanUrl
+                }
+            }
+        }
+        checkForAppUpdates(silent = false)
+    }
+
+    fun setAutoCheckUpdates(enabled: Boolean) {
+        _uiState.update {
+            it.copy(appUpdate = it.appUpdate.copy(autoCheckOnLaunch = enabled))
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                getApplication<Application>().kinoDataStore.edit { it[updateAutoCheckKey] = enabled }
+            }
+        }
+    }
+
+    // ========================
+    // Cloud Account, Auth & Multi-Device Sync
+    // ========================
+
+    fun setAccountSheetOpen(open: Boolean, initialTab: Int = 0) {
+        _uiState.update {
+            it.copy(
+                isAccountSheetOpen = open,
+                accountSheetInitialTab = if (open) initialTab else it.accountSheetInitialTab,
+                authErrorMessage = if (!open) null else it.authErrorMessage,
+                authSuccessMessage = if (!open) null else it.authSuccessMessage
+            )
+        }
+    }
+
+    fun clearAuthMessages() {
+        _uiState.update { it.copy(authErrorMessage = null, authSuccessMessage = null) }
+    }
+
+    fun registerAccount(email: String, password: String, displayName: String) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(isAuthBusy = true, authErrorMessage = null, authSuccessMessage = null)
+            }
+            val result = syncRepository.register(
+                email = email,
+                password = password,
+                displayName = displayName,
+                migrateGuestData = true
+            )
+            result.onSuccess {
+                _uiState.update {
+                    it.copy(
+                        isAuthBusy = false,
+                        authSuccessMessage = "Аккаунт создан. Локальные данные синхронизируются с облаком."
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isAuthBusy = false,
+                        authErrorMessage = err.message ?: "Не удалось создать аккаунт."
+                    )
+                }
+            }
+        }
+    }
+
+    fun signInAccount(email: String, password: String) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(isAuthBusy = true, authErrorMessage = null, authSuccessMessage = null)
+            }
+            val result = syncRepository.signIn(
+                email = email,
+                password = password,
+                migrateGuestData = true
+            )
+            result.onSuccess {
+                _uiState.update {
+                    it.copy(
+                        isAuthBusy = false,
+                        authSuccessMessage = "Вход выполнен. Данные синхронизированы."
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isAuthBusy = false,
+                        authErrorMessage = err.message ?: "Не удалось войти в аккаунт."
+                    )
+                }
+            }
+        }
+    }
+
+    fun signInWithGoogle(activityContext: Context) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(isAuthBusy = true, authErrorMessage = null, authSuccessMessage = null)
+            }
+            val tokenResult = GoogleSignInHelper.requestGoogleIdToken(activityContext)
+            val idToken = tokenResult.getOrElse { err ->
+                if (err is GoogleSignInCancelledException) {
+                    _uiState.update { it.copy(isAuthBusy = false) }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            isAuthBusy = false,
+                            authErrorMessage = err.message ?: "Не удалось выполнить вход через Google."
+                        )
+                    }
+                }
+                return@launch
+            }
+
+            val authResult = syncRepository.signInWithGoogleIdToken(
+                idToken = idToken,
+                migrateGuestData = true
+            )
+            authResult.onSuccess {
+                _uiState.update {
+                    it.copy(
+                        isAuthBusy = false,
+                        authSuccessMessage = "Вход через Google выполнен. Данные синхронизированы."
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isAuthBusy = false,
+                        authErrorMessage = err.message ?: "Ошибка авторизации Google в Firebase."
+                    )
+                }
+            }
+        }
+    }
+
+    fun signOutAccount() {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(isAuthBusy = true, authErrorMessage = null, authSuccessMessage = null)
+            }
+            lastPersistedProgressSeconds.clear()
+            GoogleSignInHelper.clearCredentialState(getApplication())
+            syncRepository.signOut()
+            _uiState.update {
+                it.copy(
+                    isAuthBusy = false,
+                    authSuccessMessage = "Вы вышли из аккаунта. Включён локальный офлайн-режим."
+                )
+            }
+        }
+    }
+
+    fun sendPasswordReset(email: String) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(isAuthBusy = true, authErrorMessage = null, authSuccessMessage = null)
+            }
+            val result = syncRepository.sendPasswordReset(email)
+            result.onSuccess {
+                _uiState.update {
+                    it.copy(
+                        isAuthBusy = false,
+                        authSuccessMessage = "Письмо для сброса пароля отправлено на ${email.trim()}."
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isAuthBusy = false,
+                        authErrorMessage = err.message ?: "Не удалось отправить письмо восстановления."
+                    )
+                }
+            }
+        }
+    }
+
+    fun updateAccountDisplayName(name: String) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(isAuthBusy = true, authErrorMessage = null, authSuccessMessage = null)
+            }
+            val result = syncRepository.updateDisplayName(name)
+            result.onSuccess {
+                _uiState.update {
+                    it.copy(
+                        isAuthBusy = false,
+                        authSuccessMessage = "Имя профиля обновлено."
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isAuthBusy = false,
+                        authErrorMessage = err.message ?: "Не удалось обновить имя."
+                    )
+                }
+            }
+        }
+    }
+
+    fun triggerManualSync() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(authErrorMessage = null, authSuccessMessage = null) }
+            val result = syncRepository.syncNow()
+            result.onSuccess {
+                _uiState.update {
+                    it.copy(authSuccessMessage = "Синхронизация завершена.")
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(authErrorMessage = err.message ?: "Не удалось синхронизироваться.")
+                }
+            }
+        }
+    }
+
+    fun setUserRating(movie: CatalogMovie, rating: Int?) {
+        val clean = rating?.takeIf { it in 1..10 }
+        _uiState.update { state ->
+            val updated = if (clean == null) {
+                state.userRatings - movie.kpId
+            } else {
+                state.userRatings + (movie.kpId to clean)
+            }
+            state.copy(userRatings = updated)
+        }
+        viewModelScope.launch {
+            syncRepository.setUserRating(movie, clean)
+        }
+    }
+
+    // ========================
+    // Appearance: Themes & Accent Colors
+    // ========================
+
+    fun setAppearanceSheetOpen(open: Boolean) {
+        _uiState.update { it.copy(isAppearanceSheetOpen = open) }
+    }
+
+    fun setThemePreset(preset: AppThemePreset, applyRecommendedAccent: Boolean = false) {
+        val nextAccent = if (applyRecommendedAccent) preset.recommendedAccent else _uiState.value.accentColor
+        _uiState.update {
+            it.copy(
+                themePreset = preset,
+                accentColor = nextAccent
+            )
+        }
+        viewModelScope.launch {
+            runCatching {
+                getApplication<Application>().kinoDataStore.edit { prefs ->
+                    prefs[themePresetKey] = preset.name
+                    if (applyRecommendedAccent) {
+                        prefs[accentColorKey] = nextAccent.name
+                    }
+                }
+            }
+        }
+    }
+
+    fun setAccentColor(accent: AppAccentColor) {
+        _uiState.update { it.copy(accentColor = accent) }
+        viewModelScope.launch {
+            runCatching {
+                getApplication<Application>().kinoDataStore.edit { prefs ->
+                    prefs[accentColorKey] = accent.name
+                }
+            }
+        }
+    }
+
+    fun setWinterModeEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(isWinterModeEnabled = enabled) }
+        viewModelScope.launch {
+            runCatching {
+                getApplication<Application>().kinoDataStore.edit { prefs ->
+                    prefs[winterModeKey] = enabled
+                }
+            }
+        }
+    }
+
+    fun toggleWinterMode() {
+        setWinterModeEnabled(!_uiState.value.isWinterModeEnabled)
+    }
+
+    fun loadMovieDetails(kpId: String) {
+        val current = resolveMovieById(kpId)
+        val state = _uiState.value
+        if (kpId in state.loadingDetailMovieIds) return
+        val existing = state.enrichedMovieDetails[kpId]
+        if (existing != null && existing.cast.size >= 4) return
+
+        _uiState.update { it.copy(loadingDetailMovieIds = it.loadingDetailMovieIds + kpId) }
+        viewModelScope.launch {
+            val enriched = catalogRepository.fetchMovieDetails(current)
+            _uiState.update { cur ->
+                cur.copy(
+                    enrichedMovieDetails = cur.enrichedMovieDetails + (kpId to enriched),
+                    loadingDetailMovieIds = cur.loadingDetailMovieIds - kpId
+                )
+            }
+        }
+    }
+
+    fun computeMovieMatchPercent(movie: CatalogMovie): Int {
+        val state = _uiState.value
+        val directRec = state.personalizedRecommendations.firstOrNull { it.movie.kpId == movie.kpId }
+        if (directRec != null) return directRec.matchPercent
+
+        val likedGenres = (state.likedMovies + state.favoriteMovies + state.watchedItems.map { it.movie })
+            .flatMap { it.genres }
+            .groupingBy { it.lowercase() }
+            .eachCount()
+
+        val genreOverlap = movie.genres.count { likedGenres.containsKey(it.lowercase()) }
+        val ratingBonus = ((movie.ratingKp.takeIf { it > 0.0 } ?: 7.5) * 4.2).toInt()
+        val overlapBonus = (genreOverlap * 8).coerceAtMost(24)
+        return (56 + ratingBonus + overlapBonus).coerceIn(72, 98)
+    }
+
+    // ========================
+    // First-Launch Onboarding, Likes & AI Advisor
+    // ========================
+
+    fun completeOnboarding(
+        basis: RecommendationBasis,
+        model: AiModelOption,
+        openAccountTab: Int? = null
+    ) {
+        _uiState.update {
+            it.copy(
+                showOnboarding = false,
+                recommendationBasis = basis,
+                selectedAiModel = model,
+                isAccountSheetOpen = openAccountTab != null,
+                accountSheetInitialTab = openAccountTab ?: it.accountSheetInitialTab,
+                authErrorMessage = null,
+                authSuccessMessage = null
+            )
+        }
+        viewModelScope.launch {
+            runCatching {
+                getApplication<Application>().kinoDataStore.edit { prefs ->
+                    prefs[onboardingDoneKey] = true
+                    prefs[recBasisKey] = basis.name
+                    prefs[aiModelKey] = model.name
+                }
+            }
+        }
+    }
+
+    fun reopenOnboarding() {
+        _uiState.update { it.copy(showOnboarding = true) }
+    }
+
+    fun setRecommendationBasis(basis: RecommendationBasis) {
+        _uiState.update { it.copy(recommendationBasis = basis) }
+        viewModelScope.launch {
+            runCatching {
+                getApplication<Application>().kinoDataStore.edit { prefs ->
+                    prefs[recBasisKey] = basis.name
+                }
+            }
+        }
+    }
+
+    fun toggleLikedMovie(movie: CatalogMovie) {
+        val current = _uiState.value.likedMovies
+        val exists = current.any { it.kpId == movie.kpId }
+        val updated = if (exists) {
+            current.filterNot { it.kpId == movie.kpId }
+        } else {
+            listOf(movie) + current
+        }
+        _uiState.update { it.copy(likedMovies = updated) }
+        viewModelScope.launch {
+            syncRepository.toggleLiked(movie)
+        }
+    }
+
+    fun setAiAdvisorOpen(open: Boolean) {
+        _uiState.update { it.copy(isAiAdvisorOpen = open) }
+    }
+
+    fun updateAiPrompt(prompt: String) {
+        _uiState.update { it.copy(aiPrompt = prompt) }
+    }
+
+    fun selectAiModel(model: AiModelOption) {
+        _uiState.update { it.copy(selectedAiModel = model) }
+        viewModelScope.launch {
+            runCatching {
+                getApplication<Application>().kinoDataStore.edit { prefs ->
+                    prefs[aiModelKey] = model.name
+                }
+            }
+        }
+    }
+
+    fun updateGeminiApiKey(key: String) {
+        _uiState.update { it.copy(geminiApiKey = key) }
+        viewModelScope.launch {
+            runCatching {
+                getApplication<Application>().kinoDataStore.edit { prefs ->
+                    prefs[geminiApiKeyPref] = key.trim()
+                }
+            }
+        }
+    }
+
+    fun runAiRecommendation(customPrompt: String? = null) {
+        val promptToUse = (customPrompt ?: _uiState.value.aiPrompt).trim()
+        if (promptToUse.isEmpty()) return
+
+        _uiState.update {
+            it.copy(
+                aiPrompt = promptToUse,
+                isAiThinking = true
+            )
+        }
+
+        viewModelScope.launch {
+            val state = _uiState.value
+            val result = aiAdvisorService.recommendByInterests(
+                prompt = promptToUse,
+                model = state.selectedAiModel,
+                geminiApiKey = state.geminiApiKey,
+                watchedMovies = state.watchedItems.map { it.movie },
+                likedMovies = (state.likedMovies + state.favoriteMovies).distinctBy { it.kpId }
+            )
+            _uiState.update {
+                it.copy(
+                    isAiThinking = false,
+                    aiResult = result
+                )
+            }
+        }
+    }
+
+    // ========================
+    // Catalog & Live Search
+    // ========================
+
+    fun onCatalogSearchQueryChanged(query: String) {
+        val currentState = _uiState.value
+        val filteredLocal = catalogRepository.filterCatalog(
+            movies = currentState.allCatalogMovies,
+            filter = currentState.selectedFilter,
+            query = query
+        )
+        val directMatch = catalogRepository.parseDirectMediaInput(query)
+
+        _uiState.update {
+            it.copy(
+                catalogSearchQuery = query,
+                filteredLocalMovies = filteredLocal,
+                onlineSearchResults = if (directMatch != null) {
+                    listOf(directMatch)
+                } else if (query.trim().length < 2) {
+                    emptyList()
+                } else {
+                    it.onlineSearchResults
+                },
+                isSearchingOnline = query.trim().length >= 2 && directMatch == null
+            )
+        }
+
+        onlineSearchJob?.cancel()
+        if (query.trim().length < 2 || directMatch != null) return
+
+        onlineSearchJob = viewModelScope.launch {
+            delay(320L)
+            val results = catalogRepository.searchOnline(query)
+            _uiState.update { state ->
+                if (state.catalogSearchQuery == query) {
+                    state.copy(
+                        onlineSearchResults = results,
+                        isSearchingOnline = false
+                    )
+                } else {
+                    state
+                }
+            }
+        }
+    }
+
+    fun selectCatalogFilter(filter: CatalogFilter) {
+        _uiState.update { state ->
+            val filtered = catalogRepository.filterCatalog(
+                movies = state.allCatalogMovies,
+                filter = filter,
+                query = state.catalogSearchQuery
+            )
+            state.copy(
+                selectedFilter = filter,
+                filteredLocalMovies = filtered
+            )
+        }
+    }
+
+    // ========================
+    // Built-in Player, Mini-Player & Resume Progress
+    // ========================
+
+    fun playMovie(movie: CatalogMovie, resumeImmediately: Boolean = false) {
+        val state = _uiState.value
+        val updatedRecent = buildList {
+            add(movie)
+            addAll(state.recentlyWatched.filterNot { it.kpId == movie.kpId })
+        }.take(12)
+
+        val savedProgress = state.playbackProgressMap[movie.kpId]
+        val isSameActive = state.activePlayerMovie?.kpId == movie.kpId
+        val shouldPromptResume = !isSameActive && !resumeImmediately && (savedProgress?.canResume == true)
+        val immediateSeek = if (resumeImmediately && savedProgress?.canResume == true) {
+            savedProgress.positionSeconds
+        } else {
+            null
+        }
+
+        _uiState.update {
+            it.copy(
+                activePlayerMovie = movie,
+                isMiniPlayerVisible = false,
+                isPlayerFullscreen = false,
+                recentlyWatched = updatedRecent,
+                pendingResumeMovieId = if (shouldPromptResume) movie.kpId else null,
+                pendingSeekSeconds = immediateSeek,
+                playerSettings = if (isSameActive) {
+                    it.playerSettings
+                } else {
+                    it.playerSettings.copy(
+                        detectedTracks = emptyList(),
+                        selectedTrackIndex = null
+                    )
+                }
+            )
+        }
+        viewModelScope.launch {
+            syncRepository.recordMovieOpened(movie)
+        }
+    }
+
+    fun minimizePlayer() {
+        val active = _uiState.value.activePlayerMovie
+        val currentProgress = active?.let { _uiState.value.playbackProgressMap[it.kpId] }
+        if (active != null && currentProgress != null && currentProgress.canResume) {
+            viewModelScope.launch {
+                syncRepository.savePlaybackProgress(
+                    kpId = active.kpId,
+                    positionSeconds = currentProgress.positionSeconds,
+                    durationSeconds = currentProgress.durationSeconds,
+                    forceCloudPush = true
+                )
+            }
+        }
+        _uiState.update {
+            it.copy(
+                isPlayerFullscreen = false,
+                isMiniPlayerVisible = it.activePlayerMovie != null
+            )
+        }
+    }
+
+    fun closeMiniPlayer() {
+        _uiState.update {
+            it.copy(
+                isMiniPlayerVisible = false,
+                activePlayerMovie = null,
+                pendingResumeMovieId = null,
+                pendingSeekSeconds = null
+            )
+        }
+    }
+
+    fun recordPlaybackProgress(kpId: String, positionSeconds: Long, durationSeconds: Long) {
+        if (positionSeconds < 5L) return
+
+        // Auto-mark watched if user reached >= 95% of known movie duration
+        if (durationSeconds > 120L && positionSeconds.toFloat() / durationSeconds.toFloat() >= 0.95f) {
+            val movie = resolveMovieById(kpId)
+            markMovieAsWatched(movie)
+            return
+        }
+
+        val existing = _uiState.value.playbackProgressMap[kpId]
+        val safeDuration = if (durationSeconds > 0L) durationSeconds else existing?.durationSeconds ?: 0L
+        val updatedEntry = PlaybackProgress(
+            kpId = kpId,
+            positionSeconds = positionSeconds,
+            durationSeconds = safeDuration,
+            updatedAtEpochMs = System.currentTimeMillis()
+        )
+        val updatedMap = _uiState.value.playbackProgressMap + (kpId to updatedEntry)
+
+        _uiState.update { it.copy(playbackProgressMap = updatedMap) }
+
+        val lastSaved = lastPersistedProgressSeconds[kpId] ?: -100L
+        if (abs(positionSeconds - lastSaved) >= 8L) {
+            lastPersistedProgressSeconds[kpId] = positionSeconds
+            viewModelScope.launch {
+                syncRepository.savePlaybackProgress(
+                    kpId = kpId,
+                    positionSeconds = positionSeconds,
+                    durationSeconds = safeDuration,
+                    forceCloudPush = false
+                )
+            }
+        }
+    }
+
+    fun triggerResumeSavedPosition(kpId: String) {
+        val saved = _uiState.value.playbackProgressMap[kpId]?.positionSeconds ?: return
+        _uiState.update {
+            it.copy(
+                pendingResumeMovieId = null,
+                pendingSeekSeconds = saved
+            )
+        }
+    }
+
+    fun startMovieFromBeginning(kpId: String) {
+        val updatedMap = _uiState.value.playbackProgressMap - kpId
+        lastPersistedProgressSeconds.remove(kpId)
+        _uiState.update {
+            it.copy(
+                playbackProgressMap = updatedMap,
+                pendingResumeMovieId = null,
+                pendingSeekSeconds = 0L
+            )
+        }
+        viewModelScope.launch {
+            syncRepository.clearPlaybackProgress(kpId)
+        }
+    }
+
+    fun dismissResumePrompt() {
+        _uiState.update { it.copy(pendingResumeMovieId = null) }
+    }
+
+    fun consumePendingSeek() {
+        _uiState.update { it.copy(pendingSeekSeconds = null) }
+    }
+
+    fun pickRandomUnwatchedMovie(): CatalogMovie? {
+        val state = _uiState.value
+        val watchedIds = state.watchedItems.map { it.movie.kpId }.toSet()
+
+        val wishlistCandidates = state.wishlistItems
+            .filter { !it.isCompleted }
+            .mapNotNull { it.matchedMovie }
+            .filter { it.kpId !in watchedIds }
+        if (wishlistCandidates.isNotEmpty()) {
+            return wishlistCandidates.random()
+        }
+
+        val catalogCandidates = state.allCatalogMovies.filter { it.kpId !in watchedIds }
+        return (catalogCandidates.ifEmpty { state.allCatalogMovies }).randomOrNull()
+    }
+
+    fun clearPlaybackHistory() {
+        lastPersistedProgressSeconds.clear()
+        _uiState.update {
+            it.copy(
+                recentlyWatched = emptyList(),
+                playbackProgressMap = emptyMap(),
+                pendingResumeMovieId = null,
+                isMiniPlayerVisible = false,
+                activePlayerMovie = null
+            )
+        }
+        viewModelScope.launch {
+            syncRepository.clearPlaybackHistory()
+        }
+    }
+
+    fun resolveMovieById(kpId: String): CatalogMovie {
+        val state = _uiState.value
+        val found = state.enrichedMovieDetails[kpId]
+            ?: state.activePlayerMovie?.takeIf { it.kpId == kpId }
+            ?: state.aiResult?.recommendations?.map { it.movie }?.firstOrNull { it.kpId == kpId }
+            ?: state.onlineSearchResults.firstOrNull { it.kpId == kpId }
+            ?: state.wishlistItems.mapNotNull { it.matchedMovie }.firstOrNull { it.kpId == kpId }
+            ?: state.watchedItems.map { it.movie }.firstOrNull { it.kpId == kpId }
+            ?: state.likedMovies.firstOrNull { it.kpId == kpId }
+            ?: state.favoriteMovies.firstOrNull { it.kpId == kpId }
+            ?: state.recentlyWatched.firstOrNull { it.kpId == kpId }
+            ?: catalogRepository.findById(kpId)
+            ?: CatalogMovie(
+                kpId = kpId,
+                title = "Фильм #$kpId",
+                mediaType = MediaType.FILM
+            )
+        return catalogRepository.withCuratedCast(found)
+    }
+
+    fun getRelatedMovies(movie: CatalogMovie): List<CatalogMovie> {
+        return catalogRepository.getRelatedMovies(movie)
+    }
+
+    fun toggleFavoriteMovie(movie: CatalogMovie) {
+        val current = _uiState.value.favoriteMovies
+        val exists = current.any { it.kpId == movie.kpId }
+        val updated = if (exists) {
+            current.filterNot { it.kpId == movie.kpId }
+        } else {
+            listOf(movie) + current
+        }
+        _uiState.update { it.copy(favoriteMovies = updated) }
+        viewModelScope.launch {
+            syncRepository.toggleFavorite(movie)
+        }
+    }
+
+    fun selectPlayerMirror(mirror: PlayerMirror) {
+        _uiState.update {
+            it.copy(
+                activePlayerMirror = mirror,
+                playerSettings = it.playerSettings.copy(
+                    detectedTracks = emptyList(),
+                    selectedTrackIndex = null
+                )
+            )
+        }
+    }
+
+    fun selectVideoQuality(quality: VideoQuality) {
+        _uiState.update {
+            it.copy(playerSettings = it.playerSettings.copy(quality = quality))
+        }
+    }
+
+    fun selectPlaybackSpeed(speed: PlaybackSpeed) {
+        _uiState.update {
+            it.copy(playerSettings = it.playerSettings.copy(speed = speed))
+        }
+    }
+
+    fun selectAudioPreset(preset: AudioTrackPreset) {
+        _uiState.update {
+            it.copy(
+                playerSettings = it.playerSettings.copy(
+                    audioPreset = preset,
+                    selectedTrackIndex = null
+                )
+            )
+        }
+    }
+
+    fun selectDetectedTrack(index: Int) {
+        _uiState.update { state ->
+            val updatedTracks = state.playerSettings.detectedTracks.map { track ->
+                track.copy(isActive = track.index == index)
+            }
+            state.copy(
+                playerSettings = state.playerSettings.copy(
+                    selectedTrackIndex = index,
+                    detectedTracks = updatedTracks
+                )
+            )
+        }
+    }
+
+    fun updateDetectedTracks(tracks: List<DetectedPlayerTrack>) {
+        _uiState.update { state ->
+            val activeIndex = tracks.firstOrNull { it.isActive }?.index
+                ?: state.playerSettings.selectedTrackIndex
+            state.copy(
+                playerSettings = state.playerSettings.copy(
+                    detectedTracks = tracks,
+                    selectedTrackIndex = activeIndex
+                )
+            )
+        }
+    }
+
+    fun setPlayerFullscreen(fullscreen: Boolean) {
+        _uiState.update { it.copy(isPlayerFullscreen = fullscreen) }
+    }
+
+    // ========================
+    // Wishlist (Text + Screenshot OCR + Auto Movie Matching)
+    // ========================
+
+    fun selectWishlistFilter(filter: WishlistFilter) {
+        _uiState.update { it.copy(selectedWishlistFilter = filter) }
+    }
+
+    fun setImportWishlistSheetOpen(open: Boolean) {
+        _uiState.update {
+            it.copy(
+                isImportWishlistSheetOpen = open,
+                screenshotOcrError = if (!open) null else it.screenshotOcrError
+            )
+        }
+    }
+
+    fun updateImportWishlistDraft(text: String) {
+        _uiState.update { it.copy(importWishlistDraft = text, screenshotOcrError = null) }
+    }
+
+    fun recognizeWishlistScreenshot(uri: Uri) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(isRecognizingScreenshot = true, screenshotOcrError = null)
+            }
+            val result = ocrService.extractTextFromImage(getApplication(), uri)
+            result.onSuccess { extracted ->
+                val cleanedLines = WishlistTextParser.parseEntries(extracted)
+                val formatted = if (cleanedLines.isNotEmpty()) {
+                    cleanedLines.joinToString("\n")
+                } else {
+                    extracted
+                }
+                _uiState.update { state ->
+                    val merged = if (state.importWishlistDraft.isBlank()) {
+                        formatted
+                    } else {
+                        "${state.importWishlistDraft.trim()}\n$formatted"
+                    }
+                    state.copy(
+                        isRecognizingScreenshot = false,
+                        importWishlistDraft = merged,
+                        screenshotOcrError = null
+                    )
+                }
+            }.onFailure { error ->
+                _uiState.update {
+                    it.copy(
+                        isRecognizingScreenshot = false,
+                        screenshotOcrError = error.message
+                            ?: "Не удалось распознать скриншот. Проверьте интернет или вставьте текст вручную."
+                    )
+                }
+            }
+        }
+    }
+
+    fun addSingleWishlistTitle(rawTitle: String) {
+        importWishlistFromRawText(rawTitle)
+    }
+
+    fun importWishlistFromRawText(rawText: String) {
+        val titles = WishlistTextParser.parseEntries(rawText)
+        if (titles.isEmpty()) return
+
+        val existingTitles = _uiState.value.wishlistItems
+            .map { it.rawTitle.lowercase() }
+            .toMutableSet()
+
+        val watchedIds = _uiState.value.watchedItems.map { it.movie.kpId }.toSet()
+        val newlyCreated = mutableListOf<WishlistItem>()
+
+        for (title in titles) {
+            if (!existingTitles.add(title.lowercase())) continue
+            val instantLocal = findInstantLocalMatch(title)
+            val isAlreadyWatched = instantLocal != null && instantLocal.kpId in watchedIds
+            newlyCreated.add(
+                WishlistItem(
+                    id = "wl_${UUID.randomUUID().toString().take(8)}",
+                    rawTitle = title,
+                    isCompleted = isAlreadyWatched,
+                    isSearching = instantLocal == null,
+                    matchedMovie = instantLocal
+                )
+            )
+        }
+
+        if (newlyCreated.isEmpty()) {
+            _uiState.update { it.copy(importWishlistDraft = "") }
+            return
+        }
+
+        val pendingSearch = newlyCreated.filter { it.matchedMovie == null }
+        if (pendingSearch.isNotEmpty()) {
+            searchingWishlistIds.update { it + pendingSearch.map { item -> item.id } }
+        }
+
+        val updatedList = newlyCreated + _uiState.value.wishlistItems
+        _uiState.update {
+            it.copy(
+                wishlistItems = updatedList,
+                isImportWishlistSheetOpen = false,
+                importWishlistDraft = "",
+                screenshotOcrError = null
+            )
+        }
+
+        viewModelScope.launch {
+            syncRepository.upsertWishlistItems(newlyCreated)
+            if (pendingSearch.isNotEmpty()) {
+                pendingSearch.forEach { item ->
+                    resolveWishlistItemOnline(item.id, item.rawTitle)
+                    delay(120L)
+                }
+            }
+        }
+    }
+
+    fun retryWishlistMatch(itemId: String) {
+        val target = _uiState.value.wishlistItems.firstOrNull { it.id == itemId } ?: return
+        searchingWishlistIds.update { it + itemId }
+        _uiState.update { state ->
+            state.copy(
+                wishlistItems = state.wishlistItems.map {
+                    if (it.id == itemId) it.copy(isSearching = true) else it
+                }
+            )
+        }
+        viewModelScope.launch {
+            resolveWishlistItemOnline(target.id, target.rawTitle)
+        }
+    }
+
+    fun retryAllUnmatchedWishlistItems() {
+        val unmatched = _uiState.value.wishlistItems.filter { it.matchedMovie == null && !it.isSearching }
+        if (unmatched.isEmpty()) return
+        val unmatchedIds = unmatched.map { it.id }.toSet()
+        searchingWishlistIds.update { it + unmatchedIds }
+        _uiState.update { state ->
+            state.copy(
+                wishlistItems = state.wishlistItems.map {
+                    if (it.id in unmatchedIds) it.copy(isSearching = true) else it
+                }
+            )
+        }
+        viewModelScope.launch {
+            unmatched.forEach { item ->
+                resolveWishlistItemOnline(item.id, item.rawTitle)
+            }
+        }
+    }
+
+    fun toggleWishlistCompleted(itemId: String) {
+        val dateLabel = LocalDate.now().format(watchedDateFormatter)
+        viewModelScope.launch {
+            syncRepository.toggleWishlistCompleted(itemId, dateLabel)
+        }
+    }
+
+    fun removeWishlistItem(itemId: String) {
+        searchingWishlistIds.update { it - itemId }
+        _uiState.update { state ->
+            state.copy(wishlistItems = state.wishlistItems.filterNot { it.id == itemId })
+        }
+        viewModelScope.launch {
+            syncRepository.deleteWishlistItem(itemId)
+        }
+    }
+
+    fun toggleMovieInWishlist(movie: CatalogMovie) {
+        val existing = _uiState.value.wishlistItems.firstOrNull {
+            it.matchedMovie?.kpId == movie.kpId || it.rawTitle.equals(movie.title, ignoreCase = true)
+        }
+        if (existing != null) {
+            removeWishlistItem(existing.id)
+        } else {
+            val isAlreadyWatched = _uiState.value.watchedItems.any { it.movie.kpId == movie.kpId }
+            val newItem = WishlistItem(
+                id = "wl_${movie.kpId}",
+                rawTitle = movie.title,
+                isCompleted = isAlreadyWatched,
+                matchedMovie = movie
+            )
+            _uiState.update { it.copy(wishlistItems = listOf(newItem) + it.wishlistItems) }
+            viewModelScope.launch {
+                syncRepository.upsertWishlistItems(listOf(newItem))
+            }
+        }
+    }
+
+    // ========================
+    // Watched Tab & Full Sync
+    // ========================
+
+    fun toggleMovieWatched(movie: CatalogMovie) {
+        val currentlyWatched = _uiState.value.watchedItems.any { it.movie.kpId == movie.kpId }
+        if (currentlyWatched) {
+            removeWatchedMovie(movie.kpId)
+        } else {
+            markMovieAsWatched(movie)
+        }
+    }
+
+    fun markMovieAsWatched(movie: CatalogMovie) {
+        val dateLabel = LocalDate.now().format(watchedDateFormatter)
+        lastPersistedProgressSeconds.remove(movie.kpId)
+        _uiState.update {
+            it.copy(
+                pendingResumeMovieId = if (it.pendingResumeMovieId == movie.kpId) null else it.pendingResumeMovieId
+            )
+        }
+        viewModelScope.launch {
+            syncRepository.markWatched(movie, dateLabel)
+        }
+    }
+
+    fun removeWatchedMovie(kpId: String) {
+        viewModelScope.launch {
+            syncRepository.removeWatched(kpId)
+        }
+    }
+
+    // ========================
+    // Internal Helpers & Legacy Decoders (for one-time migration)
+    // ========================
+
+    private fun findInstantLocalMatch(rawTitle: String): CatalogMovie? {
+        catalogRepository.parseDirectMediaInput(rawTitle)?.let { return it }
+        val normalized = WishlistTextParser.normalizeForSearch(rawTitle).lowercase()
+        if (normalized.length < 2) return null
+
+        val all = catalogRepository.getAllCuratedMovies()
+        return all.firstOrNull {
+            it.title.equals(normalized, ignoreCase = true) ||
+                it.originalTitle.equals(normalized, ignoreCase = true)
+        } ?: all.firstOrNull {
+            val t = it.title.lowercase()
+            normalized.length >= 4 &&
+                (t == normalized || (t.contains(normalized) && abs(t.length - normalized.length) <= 5))
+        }
+    }
+
+    private suspend fun resolveWishlistItemOnline(itemId: String, rawTitle: String) {
+        val match = findInstantLocalMatch(rawTitle)
+            ?: catalogRepository.searchBestMatch(rawTitle)
+
+        searchingWishlistIds.update { it - itemId }
+        val watchedIds = _uiState.value.watchedItems.map { it.movie.kpId }.toSet()
+        val existing = _uiState.value.wishlistItems.firstOrNull { it.id == itemId } ?: return
+        val resolvedItem = existing.copy(
+            isSearching = false,
+            matchedMovie = match,
+            isCompleted = existing.isCompleted || (match != null && match.kpId in watchedIds)
+        )
+        syncRepository.updateWishlistItemMatch(resolvedItem)
+    }
+
+    private fun decodeMovieFields(parts: List<String>, offset: Int = 0): CatalogMovie? {
+        if (parts.size < offset + 6) return null
+        val kpId = parts[offset]
+        if (kpId.isBlank()) return null
+        return catalogRepository.findById(kpId) ?: CatalogMovie(
+            kpId = kpId,
+            title = parts[offset + 1],
+            originalTitle = parts[offset + 2],
+            year = parts[offset + 3].toIntOrNull() ?: 0,
+            ratingKp = parts[offset + 4].toDoubleOrNull() ?: 0.0,
+            mediaType = runCatching { MediaType.valueOf(parts[offset + 5]) }.getOrDefault(MediaType.FILM),
+            genres = parts.getOrNull(offset + 6)?.split(",")?.filter { it.isNotBlank() }.orEmpty()
+        )
+    }
+
+    private fun decodeMovies(raw: String): List<CatalogMovie> {
+        if (raw.isBlank()) return emptyList()
+        return raw.lines().mapNotNull { line -> decodeMovieFields(line.split("|")) }
+    }
+
+    private fun decodeWishlist(raw: String): List<WishlistItem> {
+        if (raw.isBlank()) return emptyList()
+        return raw.lines().mapNotNull { line ->
+            val parts = line.split("|")
+            if (parts.size < 3) return@mapNotNull null
+            val id = parts[0]
+            val rawTitle = parts[1]
+            val completed = parts[2].toBooleanStrictOrNull() ?: false
+            val matched = if (parts.size >= 9) decodeMovieFields(parts, offset = 3) else null
+            WishlistItem(
+                id = id,
+                rawTitle = rawTitle,
+                isCompleted = completed,
+                isSearching = false,
+                matchedMovie = matched
+            )
+        }
+    }
+
+    private fun decodeWatched(raw: String): List<WatchedItem> {
+        if (raw.isBlank()) return emptyList()
+        return raw.lines().mapNotNull { line ->
+            val parts = line.split("|")
+            if (parts.size < 7) return@mapNotNull null
+            val label = parts[0]
+            val movie = decodeMovieFields(parts, offset = 1) ?: return@mapNotNull null
+            WatchedItem(movie = movie, watchedAtLabel = label)
+        }
+    }
+
+    private fun decodeProgressMap(raw: String): Map<String, PlaybackProgress> {
+        if (raw.isBlank()) return emptyMap()
+        return raw.lines().mapNotNull { line ->
+            val parts = line.split("|")
+            if (parts.size < 3) return@mapNotNull null
+            val kpId = parts[0]
+            val pos = parts[1].toLongOrNull() ?: return@mapNotNull null
+            val dur = parts[2].toLongOrNull() ?: 0L
+            val ts = parts.getOrNull(3)?.toLongOrNull() ?: System.currentTimeMillis()
+            kpId to PlaybackProgress(kpId = kpId, positionSeconds = pos, durationSeconds = dur, updatedAtEpochMs = ts)
+        }.toMap()
+    }
+}

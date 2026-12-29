@@ -1,0 +1,4 @@
+# Installer build caches & temporary staging
+installer/.cache/
+installer/staging/
+dist/

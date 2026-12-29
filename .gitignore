@@ -1,0 +1,33 @@
+*.iml
+.gradle
+/local.properties
+/.idea/caches
+/.idea/libraries
+/.idea/modules.xml
+/.idea/workspace.xml
+/.idea/navEditor.xml
+/.idea/assetWizardSettings.xml
+.DS_Store
+/build
+/app/build
+/captures
+.externalNativeBuild
+.cxx
+local.properties
+
+# Keystores & secrets
+*.jks
+*.keystore
+*.p12
+app/google-services.json
+
+# PC Desktop build artifacts & installers (attached to GitHub Releases instead)
+pc-mauve/dist/
+pc-mauve/installer/.cache/
+pc-mauve/installer/staging/
+pc-mauve/node_modules/
+*.apk
+*.aab
+*.exe
+*.msi
+
