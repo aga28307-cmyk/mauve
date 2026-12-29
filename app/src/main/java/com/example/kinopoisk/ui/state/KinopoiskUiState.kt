@@ -49,7 +49,7 @@ data class KinopoiskUiState(
     // First-Launch Onboarding & Personalization State
     val showOnboarding: Boolean = false,
     val recommendationBasis: RecommendationBasis = RecommendationBasis.WATCHED,
-    val likedMovies: List<CatalogMovie> = CuratedKinopoiskCatalog.take(1),
+    val likedMovies: List<CatalogMovie> = emptyList(),
 
     // AI Movie Advisor (LLM / Semantic) State
     val isAiAdvisorOpen: Boolean = false,
@@ -78,7 +78,7 @@ data class KinopoiskUiState(
     val pendingSeekSeconds: Long? = null,
 
     // Wishlist (Text + Screenshot OCR) State
-    val wishlistItems: List<WishlistItem> = DefaultSampleWishlist,
+    val wishlistItems: List<WishlistItem> = emptyList(),
     val selectedWishlistFilter: WishlistFilter = WishlistFilter.ALL,
     val isImportWishlistSheetOpen: Boolean = false,
     val importWishlistDraft: String = "",
@@ -86,8 +86,8 @@ data class KinopoiskUiState(
     val screenshotOcrError: String? = null,
 
     // Watched, Favorites & History State
-    val watchedItems: List<WatchedItem> = DefaultSampleWatched,
-    val favoriteMovies: List<CatalogMovie> = CuratedKinopoiskCatalog.take(2),
+    val watchedItems: List<WatchedItem> = emptyList(),
+    val favoriteMovies: List<CatalogMovie> = emptyList(),
     val recentlyWatched: List<CatalogMovie> = emptyList()
 ) {
     val displayedCatalogMovies: List<CatalogMovie>
@@ -122,29 +122,6 @@ data class KinopoiskUiState(
         )
 }
 
-val DefaultSampleWishlist: List<WishlistItem> = listOf(
-    WishlistItem(
-        id = "wl_258687",
-        rawTitle = "Интерстеллар",
-        isCompleted = true,
-        matchedMovie = CuratedKinopoiskCatalog.firstOrNull { it.kpId == "258687" }
-    ),
-    WishlistItem(
-        id = "wl_4540126",
-        rawTitle = "Дюна: Часть вторая",
-        isCompleted = false,
-        matchedMovie = CuratedKinopoiskCatalog.firstOrNull { it.kpId == "4540126" }
-    ),
-    WishlistItem(
-        id = "wl_447301",
-        rawTitle = "Начало",
-        isCompleted = false,
-        matchedMovie = CuratedKinopoiskCatalog.firstOrNull { it.kpId == "447301" }
-    )
-)
+val DefaultSampleWishlist: List<WishlistItem> = emptyList()
 
-val DefaultSampleWatched: List<WatchedItem> = listOfNotNull(
-    CuratedKinopoiskCatalog.firstOrNull { it.kpId == "258687" }?.let {
-        WatchedItem(movie = it, watchedAtLabel = "Просмотрено")
-    }
-)
+val DefaultSampleWatched: List<WatchedItem> = emptyList()

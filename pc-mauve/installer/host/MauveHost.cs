@@ -631,7 +631,7 @@ namespace MauveDesktop
             try
             {
                 CoreWebView2EnvironmentOptions options = new CoreWebView2EnvironmentOptions(
-                    "--autoplay-policy=no-user-gesture-required");
+                    "--autoplay-policy=no-user-gesture-required --disable-background-timer-throttling --disable-renderer-backgrounding");
                 env = await CoreWebView2Environment.CreateAsync(null, userDataFolder, options);
             }
             catch (WebView2RuntimeNotFoundException)
@@ -673,6 +673,7 @@ namespace MauveDesktop
             core.Settings.IsZoomControlEnabled = true;
 
             core.ContainsFullScreenElementChanged += OnContainsFullScreenElementChanged;
+            core.ProcessFailed += OnProcessFailed;
             core.NewWindowRequested += OnNewWindowRequested;
             core.NavigationStarting += OnNavigationStarting;
             core.WebMessageReceived += OnWebMessageReceived;
@@ -838,6 +839,29 @@ namespace MauveDesktop
             }
         }
 
+        private void OnProcessFailed(object sender, CoreWebView2ProcessFailedEventArgs e)
+        {
+            AppLogger.Error(string.Format("WebView2 ProcessFailed: Kind={0}, Reason={1}, ExitCode={2}",
+                e.ProcessFailedKind, e.Reason, e.ExitCode));
+            if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited)
+            {
+                if (_isFullscreen) SetFullscreen(false);
+            }
+            else if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited ||
+                     e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessUnresponsive)
+            {
+                try
+                {
+                    if (_isFullscreen) SetFullscreen(false);
+                    if (_webView != null && _webView.CoreWebView2 != null)
+                    {
+                        _webView.CoreWebView2.Reload();
+                    }
+                }
+                catch { }
+            }
+        }
+
         private void OnContainsFullScreenElementChanged(object sender, object e)
         {
             if (_webView == null || _webView.CoreWebView2 == null) return;
@@ -850,22 +874,34 @@ namespace MauveDesktop
             if (enable == _isFullscreen) return;
             _isFullscreen = enable;
 
-            if (enable)
+            SuspendLayout();
+            try
             {
-                _preFsWindowState = WindowState;
-                _preFsBorderStyle = FormBorderStyle;
-                _preFsBounds = (WindowState == FormWindowState.Normal) ? Bounds : RestoreBounds;
+                if (enable)
+                {
+                    _preFsWindowState = WindowState;
+                    _preFsBorderStyle = FormBorderStyle;
+                    _preFsBounds = (WindowState == FormWindowState.Normal) ? Bounds : RestoreBounds;
 
-                Screen screen = Screen.FromControl(this);
-                FormBorderStyle = FormBorderStyle.None;
-                WindowState = FormWindowState.Normal;
-                Bounds = screen.Bounds;
+                    Screen screen = Screen.FromControl(this);
+                    FormBorderStyle = FormBorderStyle.None;
+                    WindowState = FormWindowState.Normal;
+                    Bounds = screen.Bounds;
+                }
+                else
+                {
+                    FormBorderStyle = _preFsBorderStyle;
+                    Bounds = _preFsBounds;
+                    WindowState = _preFsWindowState;
+                }
             }
-            else
+            catch (Exception ex)
             {
-                FormBorderStyle = _preFsBorderStyle;
-                Bounds = _preFsBounds;
-                WindowState = _preFsWindowState;
+                AppLogger.Error("SetFullscreen warning: " + ex.Message);
+            }
+            finally
+            {
+                ResumeLayout(true);
             }
         }
 

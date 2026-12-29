@@ -67,21 +67,7 @@ object RecommendationEngine {
             .ifEmpty { allMovies }
 
         if (seeds.isEmpty()) {
-            return candidates
-                .sortedByDescending { it.ratingKp }
-                .take(limit)
-                .map { movie ->
-                    val pct = (78 + ((movie.ratingKp - 7.5).coerceAtLeast(0.0) * 10)).roundToInt().coerceIn(76, 95)
-                    RecommendedMovie(
-                        movie = movie,
-                        matchPercent = pct,
-                        reason = if (basis == RecommendationBasis.LIKED) {
-                            "Поставьте лайк или оценку фильмам для точного подбора • Топ КП"
-                        } else {
-                            "Отметьте просмотренные фильмы или оцените их для точного подбора"
-                        }
-                    )
-                }
+            return emptyList()
         }
 
         // Compute weighted genre & media-type taste profile

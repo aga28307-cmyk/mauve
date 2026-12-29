@@ -232,27 +232,11 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
                         val rawWatched = prefs[watchedKey]
                         val rawProgress = prefs[progressKey]
 
-                        val favorites = if (rawFavorites != null) {
-                            decodeMovies(rawFavorites)
-                        } else {
-                            catalogRepository.getAllCuratedMovies().take(2)
-                        }
-                        val liked = if (rawLiked != null) {
-                            decodeMovies(rawLiked)
-                        } else {
-                            catalogRepository.getAllCuratedMovies().take(1)
-                        }
+                        val favorites = rawFavorites?.let(::decodeMovies).orEmpty()
+                        val liked = rawLiked?.let(::decodeMovies).orEmpty()
                         val recent = rawRecent?.let(::decodeMovies).orEmpty()
-                        val wishlist = if (rawWishlist != null) {
-                            decodeWishlist(rawWishlist)
-                        } else {
-                            DefaultSampleWishlist
-                        }
-                        val watched = if (rawWatched != null) {
-                            decodeWatched(rawWatched)
-                        } else {
-                            DefaultSampleWatched
-                        }
+                        val wishlist = rawWishlist?.let(::decodeWishlist).orEmpty()
+                        val watched = rawWatched?.let(::decodeWatched).orEmpty()
                         val progressMap = rawProgress?.let(::decodeProgressMap).orEmpty()
 
                         syncRepository.importLegacyDataIfEmpty(

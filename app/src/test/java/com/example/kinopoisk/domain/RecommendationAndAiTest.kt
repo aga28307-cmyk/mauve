@@ -106,6 +106,20 @@ class RecommendationAndAiTest {
     }
 
     @Test
+    fun returnsNoRecommendationsWhenUserHasNoSeeds() {
+        val recs = RecommendationEngine.generateRecommendations(
+            basis = RecommendationBasis.WATCHED,
+            allMovies = CuratedKinopoiskCatalog,
+            watchedItems = emptyList(),
+            likedMovies = emptyList(),
+            favoriteMovies = emptyList(),
+            userRatings = emptyMap(),
+            limit = 5
+        )
+        assertTrue(recs.isEmpty())
+    }
+
+    @Test
     fun lowUserRatingsExcludeDislikedMovieAndDeprioritizeItsGenres() {
         val recs = RecommendationEngine.generateRecommendations(
             basis = RecommendationBasis.LIKED,

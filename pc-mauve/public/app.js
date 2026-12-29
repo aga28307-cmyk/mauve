@@ -93,15 +93,11 @@
     activePlayerMovie: null,
     miniPlayerVisible: false,
     watchedView: "LIST", // LIST | GRID
-    watched: [CURATED[0]],
-    liked: [CURATED[0]],
-    favorites: [CURATED[0], CURATED[1]],
+    watched: [],
+    liked: [],
+    favorites: [],
     recent: [],
-    wishlist: [
-      { id: "wl_1", rawTitle: "Интерстеллар", completed: true, searching: false, movie: CURATED[0] },
-      { id: "wl_2", rawTitle: "Дюна: Часть вторая", completed: false, searching: false, movie: CURATED[1] },
-      { id: "wl_3", rawTitle: "Начало", completed: false, searching: false, movie: CURATED[3] }
-    ],
+    wishlist: [],
     wishlistFilter: "ALL",
     userRatings: {},
     progressMap: {},
@@ -161,7 +157,7 @@
 
   // In-App Updater state (backed by /api/update/* on local desktop server)
   let updateState = {
-    currentVersion: "1.3.8",
+    currentVersion: "1.3.9",
     status: "IDLE",
     release: null,
     downloadProgress: 0,
@@ -916,6 +912,42 @@
     }, 750);
   }
 
+  let mountedPlayerSignature = "";
+
+  function isFullscreenActive() {
+    return Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+  }
+
+  function updatePlayerButtonsInPlace() {
+    const movie = state.activePlayerMovie;
+    if (!movie) return;
+    const isLiked = state.liked.some((m) => m.kpId === movie.kpId);
+    const isWatched = state.watched.some((m) => m.kpId === movie.kpId);
+    const isFav = state.favorites.some((m) => m.kpId === movie.kpId);
+    const isInWl = state.wishlist.some((w) => w.movie?.kpId === movie.kpId);
+
+    const likeBtn = document.getElementById("playerLikeBtn");
+    if (likeBtn) {
+      likeBtn.classList.toggle("active", isLiked);
+      likeBtn.textContent = isLiked ? "♥ Нравится" : "♡ Лайк";
+    }
+    const watchedBtn = document.getElementById("playerWatchedBtn");
+    if (watchedBtn) {
+      watchedBtn.classList.toggle("active", isWatched);
+      watchedBtn.textContent = isWatched ? "✓ Просмотрено" : "Отметить просмотр";
+    }
+    const wlBtn = document.getElementById("playerWishlistBtn");
+    if (wlBtn) {
+      wlBtn.classList.toggle("active", isInWl);
+      wlBtn.textContent = isInWl ? "В желаниях" : "В желания";
+    }
+    const favBtn = document.getElementById("playerFavBtn");
+    if (favBtn) {
+      favBtn.classList.toggle("active", isFav);
+      favBtn.textContent = isFav ? "В избранном" : "Сохранить";
+    }
+  }
+
   async function syncWithCloud(silent = false) {
     if (!authSession || syncInFlight) return;
     syncInFlight = true;
@@ -965,7 +997,14 @@
       if (!silent && activeModal === "account") authError = syncState.error;
     } finally {
       syncInFlight = false;
-      render();
+      // Never tear down the live player iframe (or active fullscreen video) during background cloud sync!
+      if (state.activeTab === "player" || isFullscreenActive()) {
+        updateSidebar();
+        updatePlayerButtonsInPlace();
+        if (activeModal === "account") renderModal();
+      } else {
+        render();
+      }
     }
   }
 
@@ -1439,6 +1478,10 @@
       ? (state.liked.length ? state.liked : state.favorites)
       : state.watched;
     const seeds = [...highRated, ...baseSeeds];
+
+    if (!seeds.length) {
+      return [];
+    }
 
     const genreScores = {};
     seeds.forEach((m) => {
@@ -3400,19 +3443,36 @@
     });
   }
 
-  function render(preserveSearchFocus = false) {
+  function render(preserveSearchFocus = false, forcePlayerRemount = false) {
     applyTheme();
     updateSidebar();
     const main = document.getElementById("mainContainer");
     const activeElId = preserveSearchFocus ? document.activeElement?.id : null;
     const selStart = preserveSearchFocus ? document.activeElement?.selectionStart : null;
 
-    if (state.activeTab === "catalog") main.innerHTML = renderCatalog();
-    else if (state.activeTab === "wishlist") main.innerHTML = renderWishlist();
-    else if (state.activeTab === "watched") main.innerHTML = renderWatched();
-    else if (state.activeTab === "favorites") main.innerHTML = renderFavorites();
-    else if (state.activeTab === "detail") main.innerHTML = renderMovieDetail();
-    else if (state.activeTab === "player") main.innerHTML = renderPlayer();
+    if (state.activeTab === "player" && state.activePlayerMovie) {
+      const activeStream = playerStreams.find((s) => s.id === activeStreamId) || playerStreams[0] || null;
+      const nextSig = `${state.activePlayerMovie.kpId}::${activeStream?.embedUrl || ""}::${playerStreamsLoading ? "loading" : "ready"}::${playerStreamError || ""}`;
+      const existingFrame = document.getElementById("playerIframe");
+      if (!forcePlayerRemount && existingFrame && mountedPlayerSignature === nextSig) {
+        // Keep the live video iframe intact (prevents fullscreen exit/crash on button clicks or sync!)
+        updatePlayerButtonsInPlace();
+        renderUpdateBanner();
+        renderMiniPlayer();
+        renderModal();
+        return;
+      }
+      main.innerHTML = renderPlayer();
+      mountedPlayerSignature = nextSig;
+    } else {
+      mountedPlayerSignature = "";
+      if (state.activeTab === "catalog") main.innerHTML = renderCatalog();
+      else if (state.activeTab === "wishlist") main.innerHTML = renderWishlist();
+      else if (state.activeTab === "watched") main.innerHTML = renderWatched();
+      else if (state.activeTab === "favorites") main.innerHTML = renderFavorites();
+      else if (state.activeTab === "detail") main.innerHTML = renderMovieDetail();
+      else if (state.activeTab === "player") main.innerHTML = renderPlayer();
+    }
 
     bindMainEvents();
     renderUpdateBanner();
@@ -3494,7 +3554,7 @@
       }
     })
     .catch(() => {
-      if (versionEl) versionEl.textContent = "Mauve v1.3.8";
+      if (versionEl) versionEl.textContent = "Mauve v1.3.9";
     });
 
   render();
@@ -3506,21 +3566,21 @@
     }
   });
   setInterval(() => {
-    if (!document.hidden && updateState.config?.autoCheckOnLaunch !== false && updateState.status !== "DOWNLOADING") {
+    if (!document.hidden && !isFullscreenActive() && updateState.config?.autoCheckOnLaunch !== false && updateState.status !== "DOWNLOADING") {
       checkDesktopUpdates(true);
     }
   }, 30 * 60 * 1000);
 
   restoreRememberedDeviceSession();
   window.addEventListener("online", () => {
-    if (authSession) syncWithCloud(true);
+    if (authSession && !isFullscreenActive()) syncWithCloud(true);
   });
   window.addEventListener("focus", () => {
-    if (authSession && Date.now() - (syncState.lastSyncedAtMs || 0) > 15_000) {
+    if (authSession && !isFullscreenActive() && state.activeTab !== "player" && Date.now() - (syncState.lastSyncedAtMs || 0) > 15_000) {
       syncWithCloud(true);
     }
   });
   setInterval(() => {
-    if (authSession && !document.hidden) syncWithCloud(true);
+    if (authSession && !document.hidden && !isFullscreenActive()) syncWithCloud(true);
   }, 45_000);
 })();
