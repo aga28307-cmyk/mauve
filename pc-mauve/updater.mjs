@@ -556,12 +556,36 @@ export function createDesktopUpdater(currentVersion) {
   function launchInstaller() {
     const filePath = state.downloadedFilePath;
     if (filePath && fs.existsSync(filePath)) {
-      spawn(filePath, [], {
+      ensureDir(UPDATES_DIR);
+      const hostPid = Number(process.env.MAUVE_HOST_PID || 0);
+      const helperScript = path.join(UPDATES_DIR, "apply-update.cmd");
+      const safeInstaller = filePath.replace(/"/g, "");
+      const killLines = hostPid > 0
+        ? `taskkill /PID ${hostPid} /T /F >nul 2>&1\r\ntaskkill /IM Mauve.exe /T /F >nul 2>&1`
+        : `taskkill /IM Mauve.exe /T /F >nul 2>&1`;
+
+      // Detached update helper: waits for HTTP response to flush, cleanly closes Mauve.exe,
+      // runs the installer silently with auto-relaunch, then cleans itself up.
+      const bat = [
+        "@echo off",
+        "chcp 65001 >nul 2>&1",
+        "ping 127.0.0.1 -n 2 >nul",
+        killLines,
+        "ping 127.0.0.1 -n 2 >nul",
+        `start "" "${safeInstaller}" /SILENT /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /NORESTART`,
+        "del \"%~f0\" >nul 2>&1"
+      ].join("\r\n");
+
+      fs.writeFileSync(helperScript, bat, "utf8");
+
+      // Spawn helper via cmd.exe detached (breaks away from MauveHost Job Object via SilentBreakawayOk)
+      spawn("cmd.exe", ["/c", "start", "", "/min", "cmd.exe", "/c", helperScript], {
         detached: true,
         stdio: "ignore",
-        windowsHide: false
+        windowsHide: true
       }).unref();
-      return { launched: true, mode: "installer", filePath };
+
+      return { launched: true, mode: "installer", closing: true, filePath };
     }
     const url = state.release?.downloadUrl;
     if (url && /^https?:\/\//i.test(url)) {

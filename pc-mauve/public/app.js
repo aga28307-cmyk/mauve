@@ -161,7 +161,7 @@
 
   // In-App Updater state (backed by /api/update/* on local desktop server)
   let updateState = {
-    currentVersion: "1.3.7",
+    currentVersion: "1.3.8",
     status: "IDLE",
     release: null,
     downloadProgress: 0,
@@ -277,7 +277,7 @@
       updateState = {
         ...updateState,
         statusHint: data.mode === "installer"
-          ? "Установщик запущен — следуйте инструкциям мастера установки."
+          ? "Закрываем Mauve и устанавливаем обновление… Приложение перезапустится автоматически."
           : "Страница загрузки открыта в браузере."
       };
       if (activeModal === "updates") renderModal();
@@ -3494,7 +3494,7 @@
       }
     })
     .catch(() => {
-      if (versionEl) versionEl.textContent = "Mauve v1.3.7";
+      if (versionEl) versionEl.textContent = "Mauve v1.3.8";
     });
 
   render();

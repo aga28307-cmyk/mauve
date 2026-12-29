@@ -42,6 +42,7 @@ namespace MauveDesktop
         [Flags]
         public enum JobObjectLimit : uint
         {
+            SilentBreakawayOk = 0x00001000,
             KillOnJobClose = 0x00002000
         }
 
@@ -189,6 +190,7 @@ namespace MauveDesktop
             psi.StandardErrorEncoding = Encoding.UTF8;
             psi.EnvironmentVariables["MAUVE_PORT"] = Port.ToString();
             psi.EnvironmentVariables["MAUVE_DESKTOP_HOST"] = "1";
+            psi.EnvironmentVariables["MAUVE_HOST_PID"] = Process.GetCurrentProcess().Id.ToString();
 
             try
             {
@@ -345,7 +347,10 @@ namespace MauveDesktop
                 if (_jobHandle == IntPtr.Zero) return;
 
                 NativeMethods.JOBOBJECT_EXTENDED_LIMIT_INFORMATION info = new NativeMethods.JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
-                info.BasicLimitInformation.LimitFlags = (uint)NativeMethods.JobObjectLimit.KillOnJobClose;
+                // KillOnJobClose stops node.exe when Mauve exits; SilentBreakawayOk lets spawned update installers survive Mauve closing
+                info.BasicLimitInformation.LimitFlags = (uint)(
+                    NativeMethods.JobObjectLimit.KillOnJobClose |
+                    NativeMethods.JobObjectLimit.SilentBreakawayOk);
 
                 int length = Marshal.SizeOf(typeof(NativeMethods.JOBOBJECT_EXTENDED_LIMIT_INFORMATION));
                 IntPtr ptr = Marshal.AllocHGlobal(length);
