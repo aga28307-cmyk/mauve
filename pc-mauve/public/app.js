@@ -161,7 +161,7 @@
 
   // In-App Updater state (backed by /api/update/* on local desktop server)
   let updateState = {
-    currentVersion: "1.3.6",
+    currentVersion: "1.3.7",
     status: "IDLE",
     release: null,
     downloadProgress: 0,
@@ -3494,7 +3494,7 @@
       }
     })
     .catch(() => {
-      if (versionEl) versionEl.textContent = "Mauve v1.3.6";
+      if (versionEl) versionEl.textContent = "Mauve v1.3.7";
     });
 
   render();

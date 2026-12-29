@@ -1,20 +1,20 @@
 {
   "publishedAt": "2026-12-29",
-  "releaseNotes": "Автосравнение версий с GitHub Releases, предложение скачать/установить APK на Android, автозагрузка EXE с кнопкой «Обновить» на ПК, исправление перекрытия строки состояния и скрывающаяся кнопка в полноэкранном плеере.",
+  "releaseNotes": "Настоящий полноэкранный режим на Android (полное скрытие часов, батареи и системных панелей + автоповорот в ландшафт) и исправление появления плавающего мини-плеера при выходе свайпом.",
   "mandatory": false,
   "android": {
-    "versionName": "1.3.6",
-    "versionCode": 12,
-    "downloadUrl": "https://github.com/aga28307-cmyk/mauve/releases/download/v1.3.6/mauve-1.3.6-release.apk",
+    "versionName": "1.3.7",
+    "versionCode": 13,
+    "downloadUrl": "https://github.com/aga28307-cmyk/mauve/releases/download/v1.3.7/mauve-1.3.7-release.apk",
     "fileSizeBytes": 0,
-    "releaseNotes": "Исправлено перекрытие строкой состояния, скрывающаяся кнопка управления в полноэкранном плеере, автопроверка версий GitHub с диалогом установки APK.",
+    "releaseNotes": "Полноэкранный режим полностью скрывает время, батарею и навигацию + автоповорот; при выходе свайпом мини-плеер больше не всплывает сам.",
     "mandatory": false
   },
   "windows": {
-    "versionName": "1.3.6",
-    "downloadUrl": "https://github.com/aga28307-cmyk/mauve/releases/download/v1.3.6/Mauve-Setup-1.3.6.exe",
+    "versionName": "1.3.7",
+    "downloadUrl": "https://github.com/aga28307-cmyk/mauve/releases/download/v1.3.7/Mauve-Setup-1.3.7.exe",
     "fileSizeBytes": 0,
-    "releaseNotes": "Автоматическое фоновое скачивание новой версии с GitHub Releases и кнопка «Обновить» в один клик.",
+    "releaseNotes": "Синхронизация версии v1.3.7.",
     "mandatory": false
   }
 }

@@ -1,7 +1,6 @@
 package com.example.kinopoisk.ui.screens
 
 import android.annotation.SuppressLint
-import android.app.Activity
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.os.Handler
@@ -111,9 +110,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
+import com.example.kinopoisk.findMainActivity
 import com.example.kinopoisk.data.AudioTrackPreset
 import com.example.kinopoisk.data.CatalogMovie
 import com.example.kinopoisk.data.DetectedPlayerTrack
@@ -248,21 +245,23 @@ fun PlayerScreen(
 
     val colors = CinemaTheme.colors
 
-    // True immersive fullscreen: hide system status & navigation bars while watching fullscreen
+    // True immersive fullscreen: landscape + hide status & navigation bars via MainActivity
     if (!LocalInspectionMode.current) {
         val view = LocalView.current
         DisposableEffect(isFullscreen, view) {
-            val window = (view.context as? Activity)?.window
-            val controller = window?.let { WindowCompat.getInsetsController(it, view) }
-            if (isFullscreen && controller != null) {
-                controller.systemBarsBehavior =
-                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                controller.hide(WindowInsetsCompat.Type.systemBars())
-            } else {
-                controller?.show(WindowInsetsCompat.Type.systemBars())
-            }
+            val activity = view.context.findMainActivity()
+            activity?.setImmersiveFullscreen(isFullscreen)
             onDispose {
-                controller?.show(WindowInsetsCompat.Type.systemBars())
+                if (isFullscreen) {
+                    activity?.setImmersiveFullscreen(false)
+                }
+            }
+        }
+        // Re-hide system bars after closing settings bottom sheet while still in fullscreen
+        LaunchedEffect(isFullscreen, showSettingsSheet) {
+            if (isFullscreen && !showSettingsSheet) {
+                delay(120L)
+                view.context.findMainActivity()?.reapplyFullscreenIfNeeded()
             }
         }
     }
@@ -1728,6 +1727,9 @@ private fun EmbeddedCinemaPlayerView(
                             customFullscreenView = view
                             customViewCallback = callback
                             latestOnFullscreen(true)
+                            mainHandler.post {
+                                context.findMainActivity()?.setImmersiveFullscreen(true)
+                            }
                         }
 
                         override fun onHideCustomView() {
@@ -1735,6 +1737,9 @@ private fun EmbeddedCinemaPlayerView(
                             customViewCallback?.onCustomViewHidden()
                             customViewCallback = null
                             latestOnFullscreen(false)
+                            mainHandler.post {
+                                context.findMainActivity()?.setImmersiveFullscreen(false)
+                            }
                         }
                     }
 

@@ -57,6 +57,7 @@ import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -74,6 +75,9 @@ import androidx.compose.ui.tooling.preview.Devices
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation3.runtime.NavEntry
@@ -240,6 +244,25 @@ fun KinopoiskApp(
             }
         }
 
+        fun closeCurrentPlayer() {
+            viewModel.closePlayerWithoutMiniPlayer()
+            if (backStack.lastOrNull() is PlayerDestination) {
+                backStack.removeLastOrNull()
+            }
+        }
+
+        // Never leave a floating mini-player visible when user swipes out / backgrounds the app
+        val lifecycleOwner = LocalLifecycleOwner.current
+        DisposableEffect(lifecycleOwner) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_STOP) {
+                    viewModel.dismissMiniPlayerIfVisible()
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        }
+
         BackHandler(enabled = drawerState.isOpen) {
             closeDrawer()
         }
@@ -248,7 +271,8 @@ fun KinopoiskApp(
             if (uiState.isPlayerFullscreen) {
                 viewModel.setPlayerFullscreen(false)
             } else {
-                minimizeCurrentPlayer()
+                // Back swipe exits player cleanly without popping up floating mini-player
+                closeCurrentPlayer()
             }
         }
 
@@ -299,7 +323,7 @@ fun KinopoiskApp(
                         backStack = backStack,
                         onBack = {
                             if (backStack.lastOrNull() is PlayerDestination) {
-                                minimizeCurrentPlayer()
+                                closeCurrentPlayer()
                             } else if (backStack.size > 1) {
                                 backStack.removeLastOrNull()
                             }
@@ -443,7 +467,7 @@ fun KinopoiskApp(
                                         savedProgress = savedProgress,
                                         showResumePrompt = showResumePrompt,
                                         pendingSeekSeconds = uiState.pendingSeekSeconds,
-                                        onBack = ::minimizeCurrentPlayer,
+                                        onBack = ::closeCurrentPlayer,
                                         onMinimizeToMiniPlayer = ::minimizeCurrentPlayer,
                                         onSelectMovie = { openMovieInPlayer(it, resumeImmediately = false) },
                                         onToggleFavorite = viewModel::toggleFavoriteMovie,

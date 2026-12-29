@@ -1127,6 +1127,36 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun closePlayerWithoutMiniPlayer() {
+        val active = _uiState.value.activePlayerMovie
+        val currentProgress = active?.let { _uiState.value.playbackProgressMap[it.kpId] }
+        if (active != null && currentProgress != null && currentProgress.canResume) {
+            viewModelScope.launch {
+                syncRepository.savePlaybackProgress(
+                    kpId = active.kpId,
+                    positionSeconds = currentProgress.positionSeconds,
+                    durationSeconds = currentProgress.durationSeconds,
+                    forceCloudPush = true
+                )
+            }
+        }
+        _uiState.update {
+            it.copy(
+                isPlayerFullscreen = false,
+                isMiniPlayerVisible = false,
+                activePlayerMovie = null,
+                pendingResumeMovieId = null,
+                pendingSeekSeconds = null
+            )
+        }
+    }
+
+    fun dismissMiniPlayerIfVisible() {
+        if (_uiState.value.isMiniPlayerVisible) {
+            closeMiniPlayer()
+        }
+    }
+
     fun closeMiniPlayer() {
         _uiState.update {
             it.copy(

@@ -101,6 +101,8 @@ fun KinopoiskTheme(
     if (!LocalInspectionMode.current) {
         val view = LocalView.current
         SideEffect {
+            val activity = view.context as? com.example.kinopoisk.MainActivity
+            if (activity?.isImmersiveFullscreen == true) return@SideEffect
             val window = (view.context as? Activity)?.window ?: return@SideEffect
             val controller = WindowCompat.getInsetsController(window, view)
             controller.isAppearanceLightStatusBars = !palette.isDark
