@@ -10,18 +10,24 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -80,6 +86,7 @@ import com.example.kinopoisk.ui.state.KinopoiskUiState
 import com.example.kinopoisk.ui.theme.CinemaTheme
 import com.example.kinopoisk.ui.theme.MauveTokens
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CatalogScreen(
     uiState: KinopoiskUiState,
@@ -131,18 +138,31 @@ fun CatalogScreen(
         modifier = modifier.imePadding(),
         contentAlignment = Alignment.TopCenter
     ) {
-        LazyColumn(
-            modifier = Modifier
-                .widthIn(max = 1200.dp)
-                .fillMaxSize(),
-            contentPadding = PaddingValues(
-                start = if (isExpandedScreen) 28.dp else MauveTokens.ScreenHorizontalPadding,
-                end = if (isExpandedScreen) 28.dp else MauveTokens.ScreenHorizontalPadding,
-                top = contentPadding.calculateTopPadding() + 14.dp,
-                bottom = contentPadding.calculateBottomPadding() + 28.dp
-            ),
-            verticalArrangement = Arrangement.spacedBy(18.dp)
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            // Layout-phase status bar + display cutout spacer so header never overlaps system bar
+            Spacer(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .windowInsetsTopHeight(
+                        WindowInsets.statusBarsIgnoringVisibility.union(WindowInsets.displayCutout)
+                    )
+            )
+            LazyColumn(
+                modifier = Modifier
+                    .widthIn(max = 1200.dp)
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentPadding = PaddingValues(
+                    start = if (isExpandedScreen) 28.dp else MauveTokens.ScreenHorizontalPadding,
+                    end = if (isExpandedScreen) 28.dp else MauveTokens.ScreenHorizontalPadding,
+                    top = 10.dp,
+                    bottom = contentPadding.calculateBottomPadding() + 28.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(18.dp)
+            ) {
             // Native iOS Header + Search Bar
             item(key = "catalog_header", contentType = "header") {
                 if (isExpandedScreen) {
@@ -383,6 +403,7 @@ fun CatalogScreen(
                     }
                 }
             }
+        }
         }
     }
 }

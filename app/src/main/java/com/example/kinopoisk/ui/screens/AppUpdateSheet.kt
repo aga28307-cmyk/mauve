@@ -48,6 +48,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.kinopoisk.data.update.AppUpdateState
 import com.example.kinopoisk.data.update.AppUpdateStatus
 import com.example.kinopoisk.data.update.UpdateSourceType
@@ -546,6 +548,195 @@ fun AppUpdateBottomSheet(
             }
 
             Spacer(modifier = Modifier.height(10.dp))
+        }
+    }
+}
+
+/**
+ * Automatic update offer dialog shown on Android when a newer GitHub Release is detected.
+ * Displays current -> new version comparison, release notes, live APK download progress,
+ * and one-tap Download & Install / Install APK actions.
+ */
+@Composable
+fun AppUpdatePromptDialog(
+    updateState: AppUpdateState,
+    onDownloadAndInstall: () -> Unit,
+    onInstallDownloaded: () -> Unit,
+    onCancelDownload: () -> Unit,
+    onOpenInBrowser: () -> Unit,
+    onDismissLater: () -> Unit
+) {
+    val release = updateState.availableRelease ?: return
+    val colors = CinemaTheme.colors
+
+    Dialog(
+        onDismissRequest = {
+            if (!release.isMandatory && updateState.status != AppUpdateStatus.DOWNLOADING) {
+                onDismissLater()
+            }
+        },
+        properties = DialogProperties(
+            dismissOnBackPress = !release.isMandatory && updateState.status != AppUpdateStatus.DOWNLOADING,
+            dismissOnClickOutside = !release.isMandatory && updateState.status != AppUpdateStatus.DOWNLOADING
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(MauveTokens.RadiusSheet))
+                .background(colors.canvas)
+                .border(
+                    MauveTokens.BorderHairline,
+                    colors.accent.copy(alpha = 0.32f),
+                    RoundedCornerShape(MauveTokens.RadiusSheet)
+                )
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(colors.accentSoft),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SystemUpdate,
+                        contentDescription = null,
+                        tint = colors.accent,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Доступна новая версия",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.textPrimary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "v${updateState.currentVersionName} → v${release.versionName}" +
+                            if (release.fileSizeBytes > 0L) " · ${formatSizeMb(release.fileSizeBytes)}" else "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.accent,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+
+            if (release.releaseNotes.isNotBlank()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(colors.surface)
+                        .border(MauveTokens.BorderHairline, colors.cardBorder, RoundedCornerShape(14.dp))
+                        .padding(12.dp)
+                ) {
+                    Text(
+                        text = release.releaseNotes,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary,
+                        maxLines = 7,
+                        overflow = TextOverflow.Ellipsis,
+                        lineHeight = 18.sp
+                    )
+                }
+            }
+
+            if (updateState.status == AppUpdateStatus.DOWNLOADING) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (updateState.totalBytes > 0L) {
+                        LinearProgressIndicator(
+                            progress = { updateState.downloadProgress.coerceIn(0f, 1f) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(3.dp)),
+                            color = colors.accent,
+                            trackColor = colors.surfaceElevated
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(3.dp)),
+                            color = colors.accent,
+                            trackColor = colors.surfaceElevated
+                        )
+                    }
+                    val progressText = if (updateState.totalBytes > 0L) {
+                        val pct = (updateState.downloadProgress * 100).toInt()
+                        "Загрузка APK: $pct% (${formatSizeMb(updateState.downloadedBytes)} / ${formatSizeMb(updateState.totalBytes)})"
+                    } else {
+                        "Загрузка APK: ${formatSizeMb(updateState.downloadedBytes)}"
+                    }
+                    Text(
+                        text = progressText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textSecondary
+                    )
+                }
+            }
+
+            if (updateState.status == AppUpdateStatus.NEEDS_PERMISSION) {
+                Text(
+                    text = "Разрешите установку из этого источника в настройках Android и нажмите «Установить APK».",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.accent
+                )
+            }
+
+            if (updateState.status == AppUpdateStatus.ERROR && !updateState.errorMessage.isNullOrBlank()) {
+                Text(
+                    text = updateState.errorMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.danger
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                when (updateState.status) {
+                    AppUpdateStatus.DOWNLOADING -> {
+                        MauveSecondaryButton(
+                            text = "Отменить загрузку",
+                            onClick = onCancelDownload
+                        )
+                    }
+                    AppUpdateStatus.READY_TO_INSTALL,
+                    AppUpdateStatus.NEEDS_PERMISSION -> {
+                        MauvePrimaryButton(
+                            text = "Установить APK v${release.versionName}",
+                            onClick = onInstallDownloaded
+                        )
+                    }
+                    else -> {
+                        if (release.isDirectApk) {
+                            MauvePrimaryButton(
+                                text = "Скачать и установить v${release.versionName}",
+                                onClick = onDownloadAndInstall
+                            )
+                        } else {
+                            MauvePrimaryButton(
+                                text = "Скачать на GitHub",
+                                onClick = onOpenInBrowser
+                            )
+                        }
+                    }
+                }
+
+                if (!release.isMandatory && updateState.status != AppUpdateStatus.DOWNLOADING) {
+                    MauveSecondaryButton(
+                        text = "Позже",
+                        onClick = onDismissLater
+                    )
+                }
+            }
         }
     }
 }

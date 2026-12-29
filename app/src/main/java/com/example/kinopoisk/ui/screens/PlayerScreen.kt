@@ -1,6 +1,7 @@
 package com.example.kinopoisk.ui.screens
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
 import android.os.Handler
@@ -19,9 +20,11 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -35,6 +38,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -95,16 +99,21 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalInspectionMode
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.example.kinopoisk.data.AudioTrackPreset
 import com.example.kinopoisk.data.CatalogMovie
 import com.example.kinopoisk.data.DetectedPlayerTrack
@@ -239,6 +248,51 @@ fun PlayerScreen(
 
     val colors = CinemaTheme.colors
 
+    // True immersive fullscreen: hide system status & navigation bars while watching fullscreen
+    if (!LocalInspectionMode.current) {
+        val view = LocalView.current
+        DisposableEffect(isFullscreen, view) {
+            val window = (view.context as? Activity)?.window
+            val controller = window?.let { WindowCompat.getInsetsController(it, view) }
+            if (isFullscreen && controller != null) {
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            } else {
+                controller?.show(WindowInsetsCompat.Type.systemBars())
+            }
+            onDispose {
+                controller?.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
+
+    var fullscreenControlsExpanded by remember(isFullscreen) { mutableStateOf(false) }
+    var fullscreenHandleDimmed by remember(isFullscreen) { mutableStateOf(false) }
+
+    // Auto-collapse expanded fullscreen controls after 4s, and fade tiny handle down after 2.5s
+    LaunchedEffect(isFullscreen, fullscreenControlsExpanded) {
+        if (!isFullscreen) return@LaunchedEffect
+        if (fullscreenControlsExpanded) {
+            fullscreenHandleDimmed = false
+            delay(4000L)
+            fullscreenControlsExpanded = false
+        } else {
+            fullscreenHandleDimmed = false
+            delay(2500L)
+            fullscreenHandleDimmed = true
+        }
+    }
+
+    val handleAlpha by animateFloatAsState(
+        targetValue = when {
+            fullscreenControlsExpanded -> 0.96f
+            fullscreenHandleDimmed -> 0.22f
+            else -> 0.65f
+        },
+        label = "fullscreen_handle_alpha"
+    )
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -272,61 +326,100 @@ fun PlayerScreen(
             ) {
                 livePlayerContent(livePlayerParams)
 
-                // Floating Fullscreen Controls (Settings + Exit)
+                // Discreet collapsible floating handle in top-right corner that auto-hides while watching
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .statusBarsPadding()
-                        .padding(14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        .displayCutoutPadding()
+                        .padding(top = 10.dp, end = 12.dp)
+                        .alpha(handleAlpha),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Surface(
-                        onClick = { showSettingsSheet = true },
-                        shape = CircleShape,
-                        color = colors.glassStrongFill,
-                        border = BorderStroke(1.dp, colors.glassBorderBrush)
+                    AnimatedVisibility(
+                        visible = fullscreenControlsExpanded,
+                        enter = expandHorizontally(expandFrom = Alignment.End) + fadeIn(),
+                        exit = shrinkHorizontally(shrinkTowards = Alignment.End) + fadeOut()
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Tune,
-                                contentDescription = "Настройки плеера",
-                                tint = colors.accent,
-                                modifier = Modifier.size(17.dp)
-                            )
-                            Text(
-                                text = "${playerSettings.quality.shortLabel} · ${playerSettings.speed.label}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.textPrimary
-                            )
+                            Surface(
+                                onClick = {
+                                    fullscreenControlsExpanded = false
+                                    showSettingsSheet = true
+                                },
+                                shape = CircleShape,
+                                color = colors.glassStrongFill,
+                                border = BorderStroke(1.dp, colors.glassBorderBrush)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Tune,
+                                        contentDescription = "Настройки плеера",
+                                        tint = colors.accent,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "${playerSettings.quality.shortLabel} · ${playerSettings.speed.label}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textPrimary
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                onClick = {
+                                    fullscreenControlsExpanded = false
+                                    onToggleFullscreen(false)
+                                },
+                                shape = CircleShape,
+                                color = colors.glassStrongFill,
+                                border = BorderStroke(1.dp, colors.glassBorderBrush)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.FullscreenExit,
+                                        contentDescription = "Выйти из полноэкранного режима",
+                                        tint = colors.accent,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Свернуть",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textPrimary
+                                    )
+                                }
+                            }
                         }
                     }
 
+                    // Compact auto-dimming trigger pill (32dp) — almost invisible when idle
                     Surface(
-                        onClick = { onToggleFullscreen(false) },
+                        onClick = { fullscreenControlsExpanded = !fullscreenControlsExpanded },
                         shape = CircleShape,
-                        color = colors.glassStrongFill,
-                        border = BorderStroke(1.dp, colors.glassBorderBrush)
+                        color = Color.Black.copy(alpha = if (fullscreenControlsExpanded) 0.78f else 0.52f),
+                        border = BorderStroke(
+                            width = 1.dp,
+                            color = if (fullscreenControlsExpanded) colors.accent.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.22f)
+                        ),
+                        modifier = Modifier.size(34.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
+                        Box(contentAlignment = Alignment.Center) {
                             Icon(
-                                imageVector = Icons.Rounded.FullscreenExit,
-                                contentDescription = "Выйти из полноэкранного режима",
-                                tint = colors.accent,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = "Свернуть",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = colors.textPrimary
+                                imageVector = if (fullscreenControlsExpanded) Icons.Rounded.Close else Icons.Rounded.Tune,
+                                contentDescription = if (fullscreenControlsExpanded) "Скрыть панель" else "Показать кнопки плеера",
+                                tint = if (fullscreenControlsExpanded) colors.textPrimary else colors.accent,
+                                modifier = Modifier.size(16.dp)
                             )
                         }
                     }

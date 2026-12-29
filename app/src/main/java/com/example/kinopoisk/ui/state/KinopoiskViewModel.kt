@@ -350,13 +350,19 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
             _uiState.update { state ->
                 val upd = state.appUpdate
                 val next = when (result) {
-                    is UpdateCheckResult.UpdateAvailable -> upd.copy(
-                        status = AppUpdateStatus.AVAILABLE,
-                        availableRelease = result.release,
-                        errorMessage = null,
-                        statusHint = null,
-                        lastCheckedAtMs = now
-                    )
+                    is UpdateCheckResult.UpdateAvailable -> {
+                        val shouldPrompt = silent &&
+                            !upd.isUpdateSheetOpen &&
+                            (result.release.isMandatory || upd.dismissedVersionName != result.release.versionName)
+                        upd.copy(
+                            status = AppUpdateStatus.AVAILABLE,
+                            availableRelease = result.release,
+                            errorMessage = null,
+                            statusHint = null,
+                            lastCheckedAtMs = now,
+                            isUpdatePromptVisible = upd.isUpdatePromptVisible || shouldPrompt
+                        )
+                    }
                     is UpdateCheckResult.UpToDate -> upd.copy(
                         status = AppUpdateStatus.UP_TO_DATE,
                         availableRelease = null,
@@ -497,6 +503,25 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
     fun openUpdateReleaseInBrowser() {
         val url = _uiState.value.appUpdate.availableRelease?.downloadUrl ?: return
         appUpdateService.openReleasePageInBrowser(getApplication(), url)
+    }
+
+    fun dismissUpdatePrompt(rememberDismissal: Boolean = false) {
+        val ver = _uiState.value.appUpdate.availableRelease?.versionName.orEmpty()
+        _uiState.update {
+            it.copy(
+                appUpdate = it.appUpdate.copy(
+                    isUpdatePromptVisible = false,
+                    dismissedVersionName = if (rememberDismissal && ver.isNotBlank()) ver else it.appUpdate.dismissedVersionName
+                )
+            )
+        }
+        if (rememberDismissal && ver.isNotBlank()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching {
+                    getApplication<Application>().kinoDataStore.edit { it[updateDismissedVersionKey] = ver }
+                }
+            }
+        }
     }
 
     fun dismissUpdateBanner() {

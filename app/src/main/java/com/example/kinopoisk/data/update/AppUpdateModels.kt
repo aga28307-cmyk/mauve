@@ -4,9 +4,9 @@ import androidx.compose.runtime.Immutable
 import com.example.kinopoisk.BuildConfig
 
 enum class UpdateSourceType(val title: String, val subtitle: String) {
-    AUTO("Авто", "Firebase → GitHub → JSON"),
+    AUTO("Авто", "GitHub Releases → Firebase → JSON"),
+    GITHUB("GitHub Releases", "Релизы aga28307-cmyk/mauve"),
     FIREBASE("Firebase Firestore", "Документ app_config/updates"),
-    GITHUB("GitHub Releases", "Релизы вашего репозитория"),
     CUSTOM_JSON("Свой URL", "Прямая ссылка на update.json")
 }
 
@@ -55,7 +55,8 @@ data class AppUpdateState(
     val customManifestUrl: String = "",
     val autoCheckOnLaunch: Boolean = true,
     val dismissedVersionName: String = "",
-    val isUpdateSheetOpen: Boolean = false
+    val isUpdateSheetOpen: Boolean = false,
+    val isUpdatePromptVisible: Boolean = false
 ) {
     companion object {
         const val DEFAULT_GITHUB_REPO = "aga28307-cmyk/mauve"

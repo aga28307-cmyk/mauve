@@ -14,22 +14,28 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuOpen
@@ -99,6 +105,7 @@ import com.example.kinopoisk.ui.screens.AiMovieAdvisorBottomSheet
 import com.example.kinopoisk.ui.screens.AiMovieAdvisorContent
 import com.example.kinopoisk.ui.screens.AppUpdateBanner
 import com.example.kinopoisk.ui.screens.AppUpdateBottomSheet
+import com.example.kinopoisk.ui.screens.AppUpdatePromptDialog
 import com.example.kinopoisk.ui.screens.BookmarksScreen
 import com.example.kinopoisk.ui.screens.CatalogScreen
 import com.example.kinopoisk.ui.screens.MovieDetailScreen
@@ -603,11 +610,21 @@ fun KinopoiskApp(
                 onToggleAutoCheck = viewModel::setAutoCheckUpdates,
                 onDismiss = { viewModel.setUpdateSheetOpen(false) }
             )
+        } else if (uiState.appUpdate.isUpdatePromptVisible && !uiState.showOnboarding) {
+            AppUpdatePromptDialog(
+                updateState = uiState.appUpdate,
+                onDownloadAndInstall = viewModel::startUpdateDownloadAndInstall,
+                onInstallDownloaded = viewModel::installDownloadedUpdate,
+                onCancelDownload = viewModel::cancelUpdateDownload,
+                onOpenInBrowser = viewModel::openUpdateReleaseInBrowser,
+                onDismissLater = { viewModel.dismissUpdatePrompt(rememberDismissal = false) }
+            )
         }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun KinopoiskShell(
     uiState: KinopoiskUiState,
@@ -641,7 +658,6 @@ fun KinopoiskShell(
     val isPlayerRoute = activeDestination is PlayerDestination
     val isDetailRoute = activeDestination is MovieDetailDestination
     val showWinterSnow = uiState.isWinterModeEnabled && !isPlayerRoute
-    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val showCompactTabBar = !isExpandedScreen && !isPlayerRoute && !isDetailRoute
     val miniPlayerMovie = uiState.activePlayerMovie
@@ -654,8 +670,10 @@ fun KinopoiskShell(
         else -> 0.dp
     }
 
+    // Top safe area (status bar + display cutout) is applied in layout phase directly by each screen
+    // so content never overlaps the status bar even on cutout/HyperOS/MIUI devices.
     val innerPadding = PaddingValues(
-        top = statusTop,
+        top = 0.dp,
         bottom = navBottom + bottomExtra
     )
 
@@ -707,7 +725,11 @@ fun KinopoiskShell(
                     exit = slideOutVertically { -it } + fadeOut(),
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .statusBarsPadding()
+                        .windowInsetsPadding(
+                            WindowInsets.statusBarsIgnoringVisibility
+                                .union(WindowInsets.displayCutout)
+                                .only(WindowInsetsSides.Top)
+                        )
                         .padding(horizontal = 16.dp, vertical = 8.dp)
                         .widthIn(max = 520.dp)
                 ) {

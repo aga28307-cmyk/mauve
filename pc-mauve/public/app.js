@@ -161,7 +161,7 @@
 
   // In-App Updater state (backed by /api/update/* on local desktop server)
   let updateState = {
-    currentVersion: "1.3.5",
+    currentVersion: "1.3.6",
     status: "IDLE",
     release: null,
     downloadProgress: 0,
@@ -176,6 +176,7 @@
       githubRepo: "aga28307-cmyk/mauve",
       customManifestUrl: "",
       autoCheckOnLaunch: true,
+      autoDownload: true,
       dismissedVersion: ""
     }
   };
@@ -305,11 +306,13 @@
     if (!el) return;
     const rel = updateState.release;
     const dismissed = updateState.config?.dismissedVersion;
+    const isDownloading = updateState.status === "DOWNLOADING";
+    const isReady = updateState.status === "READY_TO_INSTALL";
     const show =
       state.activeTab !== "player" &&
       rel &&
-      (updateState.status === "AVAILABLE" || updateState.status === "READY_TO_INSTALL") &&
-      (rel.isMandatory || dismissed !== rel.versionName);
+      (isReady || isDownloading || updateState.status === "AVAILABLE") &&
+      (isReady || isDownloading || rel.isMandatory || dismissed !== rel.versionName);
 
     if (!show) {
       el.classList.add("hidden");
@@ -317,25 +320,48 @@
       return;
     }
 
+    const pct = Math.round((Number(updateState.downloadProgress) || 0) * 100);
     el.classList.remove("hidden");
-    const isReady = updateState.status === "READY_TO_INSTALL";
     el.innerHTML = `
-      <div class="update-banner-left">
-        <div class="update-banner-icon">↓</div>
-        <div class="row-text">
-          <div class="row-title">${isReady ? `Готово к установке · Mauve v${esc(rel.versionName)}` : `Доступно обновление · Mauve v${esc(rel.versionName)}`}</div>
-          <div class="row-sub">${isReady ? "Нажмите, чтобы запустить установщик EXE" : "Нажмите, чтобы скачать и установить новую версию"}</div>
+      <div class="update-banner-left" style="flex:1;">
+        <div class="update-banner-icon">${isReady ? "✓" : "↓"}</div>
+        <div class="row-text" style="flex:1;min-width:0;">
+          <div class="row-title">${
+            isReady
+              ? `Обновление готово · v${esc(updateState.currentVersion)} → v${esc(rel.versionName)}`
+              : isDownloading
+                ? `Загрузка обновления v${esc(rel.versionName)} · ${pct}%`
+                : `Доступно обновление · v${esc(updateState.currentVersion)} → v${esc(rel.versionName)}`
+          }</div>
+          <div class="row-sub">${
+            isReady
+              ? "Установщик загружен автоматически — нажмите «Обновить»"
+              : isDownloading
+                ? `${formatBytesMb(updateState.downloadedBytes)}${updateState.totalBytes > 0 ? ` / ${formatBytesMb(updateState.totalBytes)}` : ""} · загружается автоматически`
+                : "Нажмите, чтобы скачать и установить новую версию"
+          }</div>
+          ${isDownloading ? `<div class="update-progress-track" style="margin-top:6px;"><div class="update-progress-fill" style="width:${updateState.totalBytes > 0 ? pct : 35}%;"></div></div>` : ""}
         </div>
       </div>
-      <div style="display:flex;align-items:center;gap:8px;">
-        <button class="btn-primary" style="height:32px;padding:0 14px;font-size:12.5px;" id="bannerOpenUpdateBtn">${isReady ? "Установить" : "Обновить"}</button>
-        ${!rel.isMandatory ? `<button style="color:var(--mauve-text-muted);padding:4px 8px;" id="bannerDismissUpdateBtn" title="Скрыть">✕</button>` : ""}
+      <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+        ${
+          isReady
+            ? `<button class="btn-primary" style="height:34px;padding:0 16px;font-size:13px;" id="bannerInstallNowBtn">Обновить</button>`
+            : isDownloading
+              ? `<button class="btn-secondary" style="height:32px;padding:0 12px;font-size:12px;" id="bannerOpenUpdateBtn">Подробнее</button>`
+              : `<button class="btn-primary" style="height:32px;padding:0 14px;font-size:12.5px;" id="bannerOpenUpdateBtn">Обновить</button>`
+        }
+        ${!rel.isMandatory && !isDownloading ? `<button style="color:var(--mauve-text-muted);padding:4px 8px;" id="bannerDismissUpdateBtn" title="Скрыть">✕</button>` : ""}
       </div>
     `;
     el.onclick = () => {
       activeModal = "updates";
       renderModal();
     };
+    el.querySelector("#bannerInstallNowBtn")?.addEventListener("click", (e) => {
+      e.stopPropagation();
+      launchDesktopUpdateInstaller();
+    });
     el.querySelector("#bannerOpenUpdateBtn")?.addEventListener("click", (e) => {
       e.stopPropagation();
       activeModal = "updates";
@@ -2734,9 +2760,9 @@
       const rel = st.release;
       const pct = Math.round((Number(st.downloadProgress) || 0) * 100);
       const sources = [
-        { id: "AUTO", title: "Авто", sub: "Firebase → GitHub → JSON" },
+        { id: "AUTO", title: "Авто", sub: "GitHub Releases → Firebase → JSON" },
+        { id: "GITHUB", title: "GitHub Releases", sub: "Релизы aga28307-cmyk/mauve" },
         { id: "FIREBASE", title: "Firebase Firestore", sub: "Документ app_config/updates" },
-        { id: "GITHUB", title: "GitHub Releases", sub: "Релизы вашего репозитория" },
         { id: "CUSTOM_JSON", title: "Свой URL", sub: "Прямая ссылка на update.json" }
       ];
       let statusBody = "";
@@ -2915,7 +2941,7 @@
         updBadge.style.color = "var(--mauve-accent)";
       } else if (updateState.status === "READY_TO_INSTALL" && rel) {
         updSub.textContent = `Готово · v${rel.versionName}`;
-        updBadge.textContent = "Уст.";
+        updBadge.textContent = "Обновить";
         updBadge.style.color = "var(--mauve-accent)";
       } else if (hasNew) {
         updSub.textContent = `Доступна v${rel.versionName}`;
@@ -3468,17 +3494,22 @@
       }
     })
     .catch(() => {
-      if (versionEl) versionEl.textContent = "Mauve v1.3.5";
+      if (versionEl) versionEl.textContent = "Mauve v1.3.6";
     });
 
   render();
 
-  // Initialize updater status & run silent update check if enabled
+  // Initialize updater status & run silent GitHub update check (auto-downloads EXE on Windows)
   pollUpdateStatus().then(() => {
     if (updateState.config?.autoCheckOnLaunch !== false) {
       checkDesktopUpdates(true);
     }
   });
+  setInterval(() => {
+    if (!document.hidden && updateState.config?.autoCheckOnLaunch !== false && updateState.status !== "DOWNLOADING") {
+      checkDesktopUpdates(true);
+    }
+  }, 30 * 60 * 1000);
 
   restoreRememberedDeviceSession();
   window.addEventListener("online", () => {

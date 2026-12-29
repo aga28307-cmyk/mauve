@@ -15,9 +15,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -25,6 +28,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -97,6 +103,7 @@ import com.example.kinopoisk.ui.theme.CinemaTheme
 import com.example.kinopoisk.ui.theme.MauveTokens
 import kotlin.math.roundToInt
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WishlistScreen(
     uiState: KinopoiskUiState,
@@ -153,18 +160,30 @@ fun WishlistScreen(
         modifier = modifier.imePadding(),
         contentAlignment = Alignment.TopCenter
     ) {
-        LazyColumn(
-            modifier = Modifier
-                .widthIn(max = 1040.dp)
-                .fillMaxSize(),
-            contentPadding = PaddingValues(
-                start = if (isExpandedScreen) 28.dp else MauveTokens.ScreenHorizontalPadding,
-                end = if (isExpandedScreen) 28.dp else MauveTokens.ScreenHorizontalPadding,
-                top = contentPadding.calculateTopPadding() + 16.dp,
-                bottom = contentPadding.calculateBottomPadding() + 28.dp
-            ),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            Spacer(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .windowInsetsTopHeight(
+                        WindowInsets.statusBarsIgnoringVisibility.union(WindowInsets.displayCutout)
+                    )
+            )
+            LazyColumn(
+                modifier = Modifier
+                    .widthIn(max = 1040.dp)
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentPadding = PaddingValues(
+                    start = if (isExpandedScreen) 28.dp else MauveTokens.ScreenHorizontalPadding,
+                    end = if (isExpandedScreen) 28.dp else MauveTokens.ScreenHorizontalPadding,
+                    top = 12.dp,
+                    bottom = contentPadding.calculateBottomPadding() + 28.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
             // Header + Progress Card
             item(key = "wl_hero", contentType = "wl_hero") {
                 WishlistProgressHero(
@@ -356,6 +375,7 @@ fun WishlistScreen(
                     }
                 }
             }
+        }
         }
     }
 

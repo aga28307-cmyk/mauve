@@ -59,8 +59,8 @@ class AppUpdateService(
             UpdateSourceType.GITHUB -> listOf(UpdateSourceType.GITHUB)
             UpdateSourceType.CUSTOM_JSON -> listOf(UpdateSourceType.CUSTOM_JSON)
             UpdateSourceType.AUTO -> buildList {
-                add(UpdateSourceType.FIREBASE)
                 if (cleanRepo.isNotBlank()) add(UpdateSourceType.GITHUB)
+                add(UpdateSourceType.FIREBASE)
                 if (cleanUrl.isNotBlank()) add(UpdateSourceType.CUSTOM_JSON)
             }
         }

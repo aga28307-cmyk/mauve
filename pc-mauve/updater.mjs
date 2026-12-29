@@ -60,10 +60,11 @@ export function normalizeGithubRepo(raw) {
 
 function defaultConfig() {
   return {
-    sourceType: "AUTO", // AUTO | FIREBASE | GITHUB | CUSTOM_JSON
+    sourceType: "AUTO", // AUTO | GITHUB | FIREBASE | CUSTOM_JSON
     githubRepo: DEFAULT_GITHUB_REPO,
     customManifestUrl: "",
     autoCheckOnLaunch: true,
+    autoDownload: true,
     dismissedVersion: ""
   };
 }
@@ -281,11 +282,55 @@ export function createDesktopUpdater(currentVersion) {
           ? ["GITHUB"]
           : cfg.sourceType === "CUSTOM_JSON"
             ? ["CUSTOM_JSON"]
-            : ["FIREBASE", ...(repo ? ["GITHUB"] : []), ...(customUrl ? ["CUSTOM_JSON"] : [])];
+            : [...(repo ? ["GITHUB"] : []), "FIREBASE", ...(customUrl ? ["CUSTOM_JSON"] : [])];
 
     let lastError = "";
     let anyConfigured = false;
     let lastUpToDateSource = "";
+
+    const handleNewerRelease = (release) => {
+      const safeVer = normalizeVersion(release.versionName).replace(/[^0-9A-Za-z._-]/g, "_") || "latest";
+      const ext = release.downloadUrl.toLowerCase().includes(".msi") ? ".msi" : ".exe";
+      const expectedFile = path.join(UPDATES_DIR, `Mauve-Setup-${safeVer}${ext}`);
+      const alreadyDownloaded =
+        fs.existsSync(expectedFile) &&
+        fs.statSync(expectedFile).size >= Math.max(50_000, release.fileSizeBytes || 0);
+
+      if (alreadyDownloaded) {
+        state = {
+          ...state,
+          status: "READY_TO_INSTALL",
+          release,
+          downloadedBytes: fs.statSync(expectedFile).size,
+          totalBytes: fs.statSync(expectedFile).size,
+          downloadProgress: 1,
+          downloadedFilePath: expectedFile,
+          errorMessage: "",
+          statusHint: "",
+          lastCheckedAtMs: Date.now()
+        };
+        return getSnapshot();
+      }
+
+      state = {
+        ...state,
+        status: "AVAILABLE",
+        release,
+        errorMessage: "",
+        statusHint: "",
+        lastCheckedAtMs: Date.now()
+      };
+
+      // PC version: automatically start downloading new Windows installer in background
+      if (cfg.autoDownload !== false && release.isDirectInstaller && release.downloadUrl) {
+        try {
+          return startDownload();
+        } catch {
+          return getSnapshot();
+        }
+      }
+      return getSnapshot();
+    };
 
     for (const src of candidates) {
       if (src === "FIREBASE") {
@@ -293,15 +338,7 @@ export function createDesktopUpdater(currentVersion) {
         if (res.kind === "FOUND") {
           anyConfigured = true;
           if (compareSemver(res.release.versionName, currentVersion) > 0) {
-            state = {
-              ...state,
-              status: "AVAILABLE",
-              release: res.release,
-              errorMessage: "",
-              statusHint: "",
-              lastCheckedAtMs: Date.now()
-            };
-            return getSnapshot();
+            return handleNewerRelease(res.release);
           }
           lastUpToDateSource = "Firebase";
         } else if (res.kind === "ERROR") {
@@ -324,15 +361,7 @@ export function createDesktopUpdater(currentVersion) {
         const res = await fetchGithub(repo);
         if (res.kind === "FOUND") {
           if (compareSemver(res.release.versionName, currentVersion) > 0) {
-            state = {
-              ...state,
-              status: "AVAILABLE",
-              release: res.release,
-              errorMessage: "",
-              statusHint: "",
-              lastCheckedAtMs: Date.now()
-            };
-            return getSnapshot();
+            return handleNewerRelease(res.release);
           }
           lastUpToDateSource = `GitHub (${repo})`;
         } else if (res.kind === "NOT_PRESENT") {
@@ -357,15 +386,7 @@ export function createDesktopUpdater(currentVersion) {
         const res = await fetchCustomJson(customUrl);
         if (res.kind === "FOUND") {
           if (compareSemver(res.release.versionName, currentVersion) > 0) {
-            state = {
-              ...state,
-              status: "AVAILABLE",
-              release: res.release,
-              errorMessage: "",
-              statusHint: "",
-              lastCheckedAtMs: Date.now()
-            };
-            return getSnapshot();
+            return handleNewerRelease(res.release);
           }
           lastUpToDateSource = "update.json";
         } else if (res.kind === "ERROR") {
