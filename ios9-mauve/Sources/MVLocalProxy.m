@@ -1,0 +1,249 @@
+#import "MVLocalProxy.h"
+#import "MVLog.h"
+#import "MVNetwork.h"
+#import "MVHLSRewriter.h"
+#import "GCDWebServer.h"
+#import "GCDWebServerRequest.h"
+#import "GCDWebServerResponse.h"
+#import "GCDWebServerDataResponse.h"
+
+static const NSUInteger kMVMaxHlsMetaEntries = 2000;
+
+@interface MVLocalProxy ()
+@property (nonatomic, strong) GCDWebServer *server;
+@property (nonatomic, assign, readwrite) BOOL running;
+@property (nonatomic, assign, readwrite) NSUInteger port;
+@property (nonatomic, copy, readwrite) NSString *startErrorMessage;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSArray<NSString *> *> *audioMeta;
+@property (nonatomic, strong) NSMutableArray<NSString *> *audioMetaOrder;
+@end
+
+@implementation MVLocalProxy
+
++ (instancetype)shared {
+    static MVLocalProxy *instance = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        instance = [[MVLocalProxy alloc] init];
+    });
+    return instance;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _audioMeta = [NSMutableDictionary dictionary];
+        _audioMetaOrder = [NSMutableArray array];
+    }
+    return self;
+}
+
+- (void)registerAudioNames:(NSArray<NSString *> *)names forRawHls:(NSString *)rawHls {
+    if (rawHls.length == 0 || names.count == 0) return;
+    @synchronized(self.audioMeta) {
+        if (!self.audioMeta[rawHls]) {
+            [self.audioMetaOrder addObject:rawHls];
+            while (self.audioMetaOrder.count > kMVMaxHlsMetaEntries) {
+                NSString *oldest = self.audioMetaOrder.firstObject;
+                [self.audioMetaOrder removeObjectAtIndex:0];
+                if (oldest) [self.audioMeta removeObjectForKey:oldest];
+            }
+        }
+        self.audioMeta[rawHls] = [names copy];
+    }
+}
+
+- (NSArray<NSString *> *)audioNamesForRawHls:(NSString *)rawHls {
+    if (rawHls.length == 0) return nil;
+    @synchronized(self.audioMeta) {
+        return self.audioMeta[rawHls];
+    }
+}
+
+- (NSURL *)playURLForRawHls:(NSString *)rawHls audio:(NSInteger)audioIndex maxHeight:(NSInteger)maxHeight {
+    if (!self.running || self.port == 0 || rawHls.length == 0) return nil;
+    NSString *token = [MVHLSRewriter b64urlEncode:rawHls];
+    NSString *urlStr = [NSString stringWithFormat:@"http://127.0.0.1:%lu/hls/master/%@.m3u8?a=%ld&h=%ld",
+                        (unsigned long)self.port,
+                        token,
+                        (long)MAX(0, audioIndex),
+                        (long)(maxHeight > 0 ? maxHeight : 720)];
+    return [NSURL URLWithString:urlStr];
+}
+
+- (BOOL)isAllowedUpstreamURL:(NSString *)urlStr {
+    if (urlStr.length == 0) return NO;
+    NSURL *u = [NSURL URLWithString:urlStr];
+    NSString *scheme = [u.scheme lowercaseString];
+    return [scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"];
+}
+
+- (BOOL)start {
+    if (self.running && self.server.isRunning) return YES;
+
+    [GCDWebServer setLogLevel:3];
+    self.server = [[GCDWebServer alloc] init];
+
+    __weak typeof(self) weakSelf = self;
+    [self.server addHandlerWithMatchBlock:^GCDWebServerRequest *(NSString *requestMethod,
+                                                                 NSURL *requestURL,
+                                                                 NSDictionary *requestHeaders,
+                                                                 NSString *urlPath,
+                                                                 NSDictionary *urlQuery) {
+        if (!([requestMethod isEqualToString:@"GET"] || [requestMethod isEqualToString:@"HEAD"])) {
+            return nil;
+        }
+        if (![urlPath hasPrefix:@"/hls/"]) {
+            return nil;
+        }
+        return [[GCDWebServerRequest alloc] initWithMethod:requestMethod
+                                                       url:requestURL
+                                                   headers:requestHeaders
+                                                      path:urlPath
+                                                     query:urlQuery];
+    } asyncProcessBlock:^(GCDWebServerRequest *request, GCDWebServerCompletionBlock completionBlock) {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) {
+            completionBlock([GCDWebServerResponse responseWithStatusCode:500]);
+            return;
+        }
+        [strongSelf handleProxyRequest:request completion:completionBlock];
+    }];
+
+    NSError *err = nil;
+    NSDictionary *options = @{
+        GCDWebServerOption_Port: @0,
+        GCDWebServerOption_BindToLocalhost: @YES,
+        GCDWebServerOption_AutomaticallySuspendInBackground: @NO
+    };
+
+    BOOL ok = [self.server startWithOptions:options error:&err];
+    if (ok) {
+        self.running = YES;
+        self.port = self.server.port;
+        self.startErrorMessage = nil;
+        MVLog(@"LocalProxy started at http://127.0.0.1:%lu", (unsigned long)self.port);
+    } else {
+        self.running = NO;
+        self.port = 0;
+        self.startErrorMessage = err.localizedDescription ?: @"Не удалось запустить локальный HLS-прокси";
+        MVLog(@"LocalProxy START FAILED: %@", self.startErrorMessage);
+    }
+    return ok;
+}
+
+- (void)handleProxyRequest:(GCDWebServerRequest *)request completion:(GCDWebServerCompletionBlock)completion {
+    NSString *path = request.path ?: @"";
+    NSDictionary *upstreamHeaders = @{
+        @"Referer": @"https://api.datavex.ws/"
+    };
+
+    // 1. Master playlist: /hls/master/<b64>.m3u8
+    if ([path hasPrefix:@"/hls/master/"] && [path hasSuffix:@".m3u8"]) {
+        NSString *token = [path substringWithRange:NSMakeRange(12, path.length - 12 - 5)];
+        NSString *upstreamStr = [MVHLSRewriter b64urlDecode:token];
+        if (![self isAllowedUpstreamURL:upstreamStr]) {
+            MVLog(@"Proxy 400 invalid master token");
+            completion([GCDWebServerResponse responseWithStatusCode:400]);
+            return;
+        }
+
+        NSInteger audioIdx = [request.query[@"a"] integerValue];
+        if (audioIdx < 0) audioIdx = 0;
+        NSInteger maxH = request.query[@"h"] ? [request.query[@"h"] integerValue] : 720;
+        if (maxH <= 0) maxH = 720;
+
+        NSArray<NSString *> *audioNames = [self audioNamesForRawHls:upstreamStr];
+        [[MVNetwork shared] GET:upstreamStr headers:upstreamHeaders timeout:15.0 completion:^(NSData *data, NSHTTPURLResponse *resp, NSError *error) {
+            if (error || !resp || resp.statusCode >= 400 || data.length == 0) {
+                MVLog(@"Proxy MASTER 502 status=%ld err=%@ url=%@",
+                      (long)(resp ? resp.statusCode : 0), error.localizedDescription ?: @"-", upstreamStr);
+                completion([GCDWebServerResponse responseWithStatusCode:502]);
+                return;
+            }
+            NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+            if (!text) text = [[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding];
+            NSURL *baseURL = resp.URL ?: [NSURL URLWithString:upstreamStr];
+            NSString *rewritten = [MVHLSRewriter rewriteMaster:text ?: @""
+                                                      upstream:baseURL
+                                                    audioNames:audioNames
+                                                    audioIndex:audioIdx
+                                                     maxHeight:maxH];
+            NSData *outData = [rewritten dataUsingEncoding:NSUTF8StringEncoding];
+            GCDWebServerDataResponse *outResp = [GCDWebServerDataResponse responseWithData:outData
+                                                                               contentType:@"application/vnd.apple.mpegurl"];
+            outResp.cacheControlMaxAge = 0;
+            [outResp setValue:@"no-store" forAdditionalHeader:@"Cache-Control"];
+            completion(outResp);
+        }];
+        return;
+    }
+
+    // 2. Variant playlist: /hls/pl/<b64>.m3u8
+    if ([path hasPrefix:@"/hls/pl/"] && [path hasSuffix:@".m3u8"]) {
+        NSString *token = [path substringWithRange:NSMakeRange(8, path.length - 8 - 5)];
+        NSString *upstreamStr = [MVHLSRewriter b64urlDecode:token];
+        if (![self isAllowedUpstreamURL:upstreamStr]) {
+            MVLog(@"Proxy 400 invalid variant token");
+            completion([GCDWebServerResponse responseWithStatusCode:400]);
+            return;
+        }
+
+        [[MVNetwork shared] GET:upstreamStr headers:upstreamHeaders timeout:15.0 completion:^(NSData *data, NSHTTPURLResponse *resp, NSError *error) {
+            if (error || !resp || resp.statusCode >= 400 || data.length == 0) {
+                MVLog(@"Proxy VARIANT 502 status=%ld err=%@", (long)(resp ? resp.statusCode : 0), error.localizedDescription ?: @"-");
+                completion([GCDWebServerResponse responseWithStatusCode:502]);
+                return;
+            }
+            NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+            if (!text) text = [[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding];
+            NSURL *baseURL = resp.URL ?: [NSURL URLWithString:upstreamStr];
+            NSString *rewritten = [MVHLSRewriter rewriteVariant:text ?: @"" base:baseURL];
+            NSData *outData = [rewritten dataUsingEncoding:NSUTF8StringEncoding];
+            GCDWebServerDataResponse *outResp = [GCDWebServerDataResponse responseWithData:outData
+                                                                               contentType:@"application/vnd.apple.mpegurl"];
+            outResp.cacheControlMaxAge = 0;
+            [outResp setValue:@"no-store" forAdditionalHeader:@"Cache-Control"];
+            completion(outResp);
+        }];
+        return;
+    }
+
+    // 3. Media segment: /hls/seg/<b64>.<ext>
+    if ([path hasPrefix:@"/hls/seg/"]) {
+        NSString *rest = [path substringFromIndex:9];
+        NSRange dotRange = [rest rangeOfString:@"." options:NSBackwardsSearch];
+        NSString *token = (dotRange.location != NSNotFound) ? [rest substringToIndex:dotRange.location] : rest;
+        NSString *upstreamStr = [MVHLSRewriter b64urlDecode:token];
+        if (![self isAllowedUpstreamURL:upstreamStr]) {
+            MVLog(@"Proxy 400 invalid seg token");
+            completion([GCDWebServerResponse responseWithStatusCode:400]);
+            return;
+        }
+
+        [[MVNetwork shared] GET:upstreamStr headers:upstreamHeaders timeout:25.0 completion:^(NSData *data, NSHTTPURLResponse *resp, NSError *error) {
+            if (error || !resp || resp.statusCode >= 400 || data.length == 0) {
+                MVLog(@"Proxy SEG 502 status=%ld err=%@", (long)(resp ? resp.statusCode : 0), error.localizedDescription ?: @"-");
+                completion([GCDWebServerResponse responseWithStatusCode:502]);
+                return;
+            }
+            NSString *ct = nil;
+            for (NSString *k in resp.allHeaderFields) {
+                if ([k caseInsensitiveCompare:@"Content-Type"] == NSOrderedSame) {
+                    ct = [resp.allHeaderFields[k] description];
+                    break;
+                }
+            }
+            if (ct.length == 0) ct = @"video/mp2t";
+            GCDWebServerDataResponse *outResp = [GCDWebServerDataResponse responseWithData:data contentType:ct];
+            outResp.statusCode = 200;
+            outResp.cacheControlMaxAge = 0;
+            completion(outResp);
+        }];
+        return;
+    }
+
+    completion([GCDWebServerResponse responseWithStatusCode:404]);
+}
+
+@end

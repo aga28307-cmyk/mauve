@@ -1,0 +1,208 @@
+[
+  {
+    "kpId": "258687",
+    "title": "Интерстеллар",
+    "originalTitle": "Interstellar",
+    "year": 2014,
+    "ratingKp": 8.6,
+    "mediaType": "FILM",
+    "genres": [
+      "Фантастика",
+      "Драма",
+      "Приключения"
+    ],
+    "duration": "2 ч 49 мин",
+    "synopsis": "Когда засуха и пыльные бури приводят человечество к кризису, исследователи отправляются сквозь червоточину в поисках новой планеты.",
+    "posterUrl": "https://st.kp.yandex.net/images/film_big/258687.jpg",
+    "isFeatured": true,
+    "isTop250": true
+  },
+  {
+    "kpId": "4540126",
+    "title": "Дюна: Часть вторая",
+    "originalTitle": "Dune: Part Two",
+    "year": 2024,
+    "ratingKp": 8.2,
+    "mediaType": "FILM",
+    "genres": [
+      "Фантастика",
+      "Приключения",
+      "Драма"
+    ],
+    "duration": "2 ч 46 мин",
+    "synopsis": "Пол Атрейдес объединяется с фрименами на пустынной планете Арракис, чтобы отомстить за гибель своей семьи.",
+    "posterUrl": "https://st.kp.yandex.net/images/film_big/4540126.jpg",
+    "isFeatured": true,
+    "isNewRelease": true
+  },
+  {
+    "kpId": "4664634",
+    "title": "Оппенгеймер",
+    "originalTitle": "Oppenheimer",
+    "year": 2023,
+    "ratingKp": 8.1,
+    "mediaType": "FILM",
+    "genres": [
+      "Драма",
+      "Биография",
+      "История"
+    ],
+    "duration": "3 ч",
+    "synopsis": "История физика Роберта Оппенгеймера, возглавившего разработку первого ядерного оружия.",
+    "posterUrl": "https://st.kp.yandex.net/images/film_big/4664634.jpg",
+    "isFeatured": true,
+    "isNewRelease": true
+  },
+  {
+    "kpId": "447301",
+    "title": "Начало",
+    "originalTitle": "Inception",
+    "year": 2010,
+    "ratingKp": 8.7,
+    "mediaType": "FILM",
+    "genres": [
+      "Фантастика",
+      "Триллер",
+      "Боевик"
+    ],
+    "duration": "2 ч 28 мин",
+    "synopsis": "Кобб извлекает секреты из подсознания во время сна, но получает обратную задачу — внедрить идею.",
+    "posterUrl": "https://st.kp.yandex.net/images/film_big/447301.jpg",
+    "isFeatured": true,
+    "isTop250": true
+  },
+  {
+    "kpId": "361",
+    "title": "Бойцовский клуб",
+    "originalTitle": "Fight Club",
+    "year": 1999,
+    "ratingKp": 8.7,
+    "mediaType": "FILM",
+    "genres": [
+      "Триллер",
+      "Драма",
+      "Криминал"
+    ],
+    "duration": "2 ч 19 мин",
+    "synopsis": "Страдающий от бессонницы офисный работник встречает загадочного Тайлера Дёрдена и создаёт подпольный клуб.",
+    "posterUrl": "https://st.kp.yandex.net/images/film_big/361.jpg",
+    "isTop250": true
+  },
+  {
+    "kpId": "404900",
+    "title": "Во все тяжкие",
+    "originalTitle": "Breaking Bad",
+    "year": 2008,
+    "ratingKp": 8.9,
+    "mediaType": "SERIES",
+    "genres": [
+      "Криминал",
+      "Драма",
+      "Триллер"
+    ],
+    "duration": "5 сезонов",
+    "synopsis": "Учитель химии Уолтер Уайт узнаёт о тяжёлом диагнозе и решается на опасный путь ради обеспечения семьи.",
+    "posterUrl": "https://st.kp.yandex.net/images/film_big/404900.jpg",
+    "isTop250": true
+  },
+  {
+    "kpId": "535341",
+    "title": "1+1",
+    "originalTitle": "Intouchables",
+    "year": 2011,
+    "ratingKp": 8.8,
+    "mediaType": "FILM",
+    "genres": [
+      "Драма",
+      "Комедия"
+    ],
+    "duration": "1 ч 52 мин",
+    "synopsis": "Неожиданная дружба богатого аристократа и парня из пригорода меняет жизни обоих.",
+    "posterUrl": "https://st.kp.yandex.net/images/film_big/535341.jpg",
+    "isTop250": true
+  },
+  {
+    "kpId": "397667",
+    "title": "Остров проклятых",
+    "originalTitle": "Shutter Island",
+    "year": 2009,
+    "ratingKp": 8.5,
+    "mediaType": "FILM",
+    "genres": [
+      "Триллер",
+      "Детектив",
+      "Драма"
+    ],
+    "duration": "2 ч 18 мин",
+    "synopsis": "Два судебных пристава прибывают на отдалённый остров, чтобы расследовать исчезновение пациентки клиники.",
+    "posterUrl": "https://st.kp.yandex.net/images/film_big/397667.jpg",
+    "isTop250": true
+  },
+  {
+    "kpId": "1143242",
+    "title": "Джентльмены",
+    "originalTitle": "The Gentlemen",
+    "year": 2019,
+    "ratingKp": 8.6,
+    "mediaType": "FILM",
+    "genres": [
+      "Криминал",
+      "Комедия",
+      "Боевик"
+    ],
+    "duration": "1 ч 53 мин",
+    "synopsis": "Талантливый делец в Лондоне решает продать свою империю, запуская цепь остроумных интриг.",
+    "posterUrl": "https://st.kp.yandex.net/images/film_big/1143242.jpg",
+    "isTop250": true
+  },
+  {
+    "kpId": "589290",
+    "title": "Бегущий по лезвию 2049",
+    "originalTitle": "Blade Runner 2049",
+    "year": 2017,
+    "ratingKp": 7.8,
+    "mediaType": "FILM",
+    "genres": [
+      "Фантастика",
+      "Триллер",
+      "Драма"
+    ],
+    "duration": "2 ч 44 мин",
+    "synopsis": "Офицер Кей раскрывает тайну, способную погрузить остатки общества в хаос.",
+    "posterUrl": "https://st.kp.yandex.net/images/film_big/589290.jpg"
+  },
+  {
+    "kpId": "370",
+    "title": "Унесённые призраками",
+    "originalTitle": "Sen to Chihiro",
+    "year": 2001,
+    "ratingKp": 8.5,
+    "mediaType": "FILM",
+    "genres": [
+      "Аниме",
+      "Фэнтези",
+      "Приключения"
+    ],
+    "duration": "2 ч 5 мин",
+    "synopsis": "Десятилетняя Тихиро попадает в загадочный мир духов и должна спасти своих родителей.",
+    "posterUrl": "https://st.kp.yandex.net/images/film_big/370.jpg",
+    "isTop250": true
+  },
+  {
+    "kpId": "4445150",
+    "title": "Аркейн",
+    "originalTitle": "Arcane: League of Legends",
+    "year": 2021,
+    "ratingKp": 8.7,
+    "mediaType": "SERIES",
+    "genres": [
+      "Аниме",
+      "Фантастика",
+      "Драма"
+    ],
+    "duration": "2 сезона",
+    "synopsis": "История двух сестёр по разные стороны противостояния технологичного Пилтовера и мрачного Зауна.",
+    "posterUrl": "https://st.kp.yandex.net/images/film_big/4445150.jpg",
+    "isNewRelease": true
+  }
+]

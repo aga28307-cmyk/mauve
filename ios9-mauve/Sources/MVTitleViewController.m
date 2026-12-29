@@ -1,0 +1,651 @@
+#import "MVTitleViewController.h"
+#import "MVStore.h"
+#import "MVCatalogService.h"
+#import "MVSourcesService.h"
+#import "MVImageLoader.h"
+#import "MVPlayerViewController.h"
+
+@interface MVTitleViewController () <UITableViewDataSource, UITableViewDelegate>
+@property (nonatomic, strong) MVMovie *movie;
+@property (nonatomic, strong) MVSources *sources;
+@property (nonatomic, assign) BOOL loadingSources;
+@property (nonatomic, copy) NSString *sourcesErrorText;
+@property (nonatomic, assign) NSInteger selectedSeason;
+@property (nonatomic, assign) NSInteger selectedAudioIndex;
+@property (nonatomic, assign) NSInteger selectedQuality;
+@property (nonatomic, assign) CGFloat lastHeaderWidth;
+
+@property (nonatomic, strong) UITableView *tableView;
+@property (nonatomic, strong) UIImage *loadedPoster;
+@end
+
+@implementation MVTitleViewController
+
+- (instancetype)initWithMovie:(MVMovie *)movie {
+    self = [super init];
+    if (self) {
+        MVMovie *curated = [[MVCatalogService shared] findCuratedByKpId:movie.kpId];
+        MVMovie *stored = [[MVStore shared] metaForKpId:movie.kpId];
+        MVMovie *base = curated ?: stored ?: movie;
+        _movie = [[MVMovie alloc] initWithDictionary:[base toDictionary]];
+        if (_movie.title.length == 0 && movie.title.length > 0) _movie.title = movie.title;
+        if (_movie.posterUrl.length == 0 && movie.posterUrl.length > 0) _movie.posterUrl = movie.posterUrl;
+        _selectedQuality = [[MVStore shared] savedQuality];
+        _selectedAudioIndex = [[MVStore shared] savedAudioIndex];
+    }
+    return self;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = self.movie.title.length > 0 ? self.movie.title : @"Фильм";
+    self.view.backgroundColor = [UIColor colorWithRed:0x14/255.0 green:0x0E/255.0 blue:0x12/255.0 alpha:1.0];
+
+    self.tableView = [[UITableView alloc] initWithFrame:self.view.bounds style:UITableViewStylePlain];
+    self.tableView.backgroundColor = [UIColor colorWithRed:0x14/255.0 green:0x0E/255.0 blue:0x12/255.0 alpha:1.0];
+    self.tableView.separatorColor = [UIColor colorWithRed:0x34/255.0 green:0x29/255.0 blue:0x31/255.0 alpha:1.0];
+    self.tableView.dataSource = self;
+    self.tableView.delegate = self;
+    self.tableView.rowHeight = 62.0;
+    self.tableView.tableFooterView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 1, 24)];
+    [self.view addSubview:self.tableView];
+
+    [self loadPoster];
+    if ([self isPlaceholderSynopsis:self.movie.synopsis] &&
+        self.movie.title.length > 0 &&
+        ![self.movie.title hasPrefix:@"Фильм #"] &&
+        ![self.movie.title hasPrefix:@"Сериал #"]) {
+        [self fetchSynopsis];
+    }
+    [self loadSourcesRefresh:NO];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self rebuildHeader];
+    [self.tableView reloadData];
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    self.tableView.frame = self.view.bounds;
+    CGFloat w = self.view.bounds.size.width;
+    if (w > 0 && fabs(w - self.lastHeaderWidth) > 1.0) {
+        self.lastHeaderWidth = w;
+        [self rebuildHeader];
+    }
+}
+
+#pragma mark - Data Loading
+
+- (BOOL)isPlaceholderSynopsis:(NSString *)s {
+    if (s.length < 25) return YES;
+    return [s hasPrefix:@"Найдено в каталоге"] || [s hasPrefix:@"Прямой запуск"] || [s hasPrefix:@"Открытие по прямой ссылке"];
+}
+
+- (void)loadPoster {
+    NSString *url = self.movie.posterUrl;
+    if (url.length == 0 && self.movie.kpId.length > 0) {
+        url = [NSString stringWithFormat:@"https://st.kp.yandex.net/images/film_big/%@.jpg", self.movie.kpId];
+    }
+    __weak typeof(self) weakSelf = self;
+    [[MVImageLoader shared] loadImageURL:url targetSize:CGSizeMake(160.0, 240.0) completion:^(UIImage *image) {
+        if (!weakSelf || !image) return;
+        weakSelf.loadedPoster = image;
+        [weakSelf rebuildHeader];
+    }];
+}
+
+- (void)fetchSynopsis {
+    __weak typeof(self) weakSelf = self;
+    [[MVCatalogService shared] synopsisForMovie:self.movie completion:^(NSString *synopsis) {
+        if (!weakSelf || synopsis.length == 0) return;
+        weakSelf.movie.synopsis = synopsis;
+        [[MVStore shared] saveMeta:weakSelf.movie];
+        [weakSelf rebuildHeader];
+    }];
+}
+
+- (void)loadSourcesRefresh:(BOOL)refresh {
+    self.loadingSources = YES;
+    self.sourcesErrorText = nil;
+    [self rebuildHeader];
+
+    __weak typeof(self) weakSelf = self;
+    [[MVSourcesService shared] sourcesForKpId:self.movie.kpId refresh:refresh completion:^(MVSources *sources, NSError *error) {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        strongSelf.loadingSources = NO;
+        strongSelf.sources = sources;
+        if (error && (!sources || [sources.kind isEqualToString:@"none"])) {
+            strongSelf.sourcesErrorText = error.localizedDescription ?: @"Не удалось загрузить источники";
+        } else {
+            strongSelf.sourcesErrorText = nil;
+        }
+
+        if (sources.title.length > 0 &&
+            (strongSelf.movie.title.length == 0 ||
+             [strongSelf.movie.title hasPrefix:@"Фильм #"] ||
+             [strongSelf.movie.title hasPrefix:@"Сериал #"])) {
+            strongSelf.movie.title = sources.title;
+            if ([sources.kind isEqualToString:@"series"]) {
+                strongSelf.movie.mediaType = @"SERIES";
+            }
+            strongSelf.title = sources.title;
+            [[MVStore shared] saveMeta:strongSelf.movie];
+            if ([strongSelf isPlaceholderSynopsis:strongSelf.movie.synopsis]) {
+                [strongSelf fetchSynopsis];
+            }
+        }
+
+        if ([sources.kind isEqualToString:@"series"] && sources.seasons.count > 0) {
+            MVProgress *latest = [[MVStore shared] latestSeriesProgressForKpId:strongSelf.movie.kpId];
+            NSInteger defSeason = sources.seasons.firstObject.season;
+            if (latest && latest.season > 0) {
+                for (MVSeason *s in sources.seasons) {
+                    if (s.season == latest.season) {
+                        defSeason = s.season;
+                        break;
+                    }
+                }
+            }
+            if (strongSelf.selectedSeason <= 0) {
+                strongSelf.selectedSeason = defSeason;
+            }
+        }
+
+        NSArray<NSString *> *audio = [strongSelf currentAudioNames];
+        if (audio.count > 0 && (NSUInteger)strongSelf.selectedAudioIndex >= audio.count) {
+            strongSelf.selectedAudioIndex = 0;
+        }
+
+        [strongSelf rebuildHeader];
+        [strongSelf.tableView reloadData];
+    }];
+}
+
+#pragma mark - Helpers
+
+- (MVSeason *)currentSeasonObject {
+    if (!self.sources || ![self.sources.kind isEqualToString:@"series"]) return nil;
+    for (MVSeason *s in self.sources.seasons) {
+        if (s.season == self.selectedSeason) return s;
+    }
+    return self.sources.seasons.firstObject;
+}
+
+- (NSArray<NSString *> *)currentAudioNames {
+    if (!self.sources) return @[];
+    if ([self.sources.kind isEqualToString:@"movie"]) {
+        return self.sources.movieAudioNames ?: @[];
+    }
+    MVSeason *s = [self currentSeasonObject];
+    if (s.episodes.count > 0) {
+        return s.episodes.firstObject.audioNames ?: @[];
+    }
+    return @[];
+}
+
+- (UIButton *)makeButtonWithTitle:(NSString *)title primary:(BOOL)primary target:(id)target action:(SEL)action {
+    UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
+    [btn setTitle:title forState:UIControlStateNormal];
+    btn.titleLabel.font = [UIFont boldSystemFontOfSize:15.0];
+    btn.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    btn.contentEdgeInsets = UIEdgeInsetsMake(0, 14.0, 0, 14.0);
+    btn.layer.cornerRadius = 9.0;
+    if (primary) {
+        btn.backgroundColor = [UIColor colorWithRed:0xC9/255.0 green:0xA6/255.0 blue:0xB6/255.0 alpha:1.0];
+        [btn setTitleColor:[UIColor colorWithRed:0x14/255.0 green:0x0E/255.0 blue:0x12/255.0 alpha:1.0] forState:UIControlStateNormal];
+    } else {
+        btn.backgroundColor = [UIColor colorWithRed:0x2A/255.0 green:0x20/255.0 blue:0x27/255.0 alpha:1.0];
+        [btn setTitleColor:[UIColor colorWithRed:0xF2/255.0 green:0xEA/255.0 blue:0xEE/255.0 alpha:1.0] forState:UIControlStateNormal];
+        btn.layer.borderWidth = 1.0;
+        btn.layer.borderColor = [UIColor colorWithRed:0x3F/255.0 green:0x31/255.0 blue:0x3A/255.0 alpha:1.0].CGColor;
+    }
+    [btn addTarget:target action:action forControlEvents:UIControlEventTouchUpInside];
+    return btn;
+}
+
+- (CGFloat)layoutButtonFlow:(NSArray<UIButton *> *)buttons inContainer:(UIView *)container startY:(CGFloat)startY maxWidth:(CGFloat)maxW leftX:(CGFloat)leftX {
+    CGFloat x = leftX;
+    CGFloat y = startY;
+    CGFloat rowH = 44.0;
+    CGFloat gap = 10.0;
+
+    for (UIButton *btn in buttons) {
+        [btn sizeToFit];
+        CGFloat bw = MIN(maxW, MAX(90.0, btn.bounds.size.width + 6.0));
+        if (x > leftX && (x - leftX + bw) > maxW) {
+            x = leftX;
+            y += rowH + gap;
+        }
+        btn.frame = CGRectMake(x, y, bw, rowH);
+        [container addSubview:btn];
+        x += bw + gap;
+    }
+    return buttons.count > 0 ? (y + rowH) : startY;
+}
+
+#pragma mark - Header Layout
+
+- (void)rebuildHeader {
+    CGFloat width = self.tableView.bounds.size.width;
+    if (width < 320.0) width = 768.0;
+    CGFloat pad = 18.0;
+    CGFloat contentW = width - pad * 2.0;
+
+    UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, width, 400.0)];
+    header.backgroundColor = [UIColor colorWithRed:0x14/255.0 green:0x0E/255.0 blue:0x12/255.0 alpha:1.0];
+
+    // Hero card
+    UIView *heroCard = [[UIView alloc] initWithFrame:CGRectZero];
+    heroCard.backgroundColor = [UIColor colorWithRed:0x21/255.0 green:0x1A/255.0 blue:0x1F/255.0 alpha:1.0];
+    heroCard.layer.cornerRadius = 12.0;
+    heroCard.layer.borderWidth = 1.0;
+    heroCard.layer.borderColor = [UIColor colorWithRed:0x34/255.0 green:0x29/255.0 blue:0x31/255.0 alpha:1.0].CGColor;
+    [header addSubview:heroCard];
+
+    CGFloat innerPad = 16.0;
+    CGFloat posterW = 160.0;
+    CGFloat posterH = 240.0;
+    UIImageView *posterIV = [[UIImageView alloc] initWithFrame:CGRectMake(innerPad, innerPad, posterW, posterH)];
+    posterIV.backgroundColor = [UIColor colorWithRed:0x2B/255.0 green:0x22/255.0 blue:0x28/255.0 alpha:1.0];
+    posterIV.contentMode = UIViewContentModeScaleAspectFill;
+    posterIV.clipsToBounds = YES;
+    posterIV.layer.cornerRadius = 8.0;
+    posterIV.image = self.loadedPoster;
+    [heroCard addSubview:posterIV];
+
+    CGFloat textX = innerPad + posterW + 18.0;
+    CGFloat textW = contentW - textX - innerPad;
+    CGFloat curY = innerPad;
+
+    UILabel *titleLbl = [[UILabel alloc] initWithFrame:CGRectZero];
+    titleLbl.text = self.movie.title.length > 0 ? self.movie.title : [NSString stringWithFormat:@"Фильм #%@", self.movie.kpId];
+    titleLbl.textColor = [UIColor colorWithRed:0xF2/255.0 green:0xEA/255.0 blue:0xEE/255.0 alpha:1.0];
+    titleLbl.font = [UIFont boldSystemFontOfSize:24.0];
+    titleLbl.numberOfLines = 0;
+    CGSize titleSz = [titleLbl.text boundingRectWithSize:CGSizeMake(textW, 200.0)
+                                                 options:NSStringDrawingUsesLineFragmentOrigin
+                                              attributes:@{ NSFontAttributeName: titleLbl.font }
+                                                 context:nil].size;
+    titleLbl.frame = CGRectMake(textX, curY, textW, ceil(titleSz.height));
+    [heroCard addSubview:titleLbl];
+    curY = CGRectGetMaxY(titleLbl.frame) + 4.0;
+
+    if (self.movie.originalTitle.length > 0) {
+        UILabel *origLbl = [[UILabel alloc] initWithFrame:CGRectMake(textX, curY, textW, 20.0)];
+        origLbl.text = self.movie.originalTitle;
+        origLbl.textColor = [UIColor colorWithRed:0xA8/255.0 green:0x99/255.0 blue:0xA2/255.0 alpha:1.0];
+        origLbl.font = [UIFont systemFontOfSize:15.0];
+        [heroCard addSubview:origLbl];
+        curY = CGRectGetMaxY(origLbl.frame) + 6.0;
+    }
+
+    NSMutableArray<NSString *> *metaParts = [NSMutableArray array];
+    if (self.movie.ratingKp > 0.0) [metaParts addObject:[NSString stringWithFormat:@"★ %.1f", self.movie.ratingKp]];
+    if (self.movie.year > 0) [metaParts addObject:[NSString stringWithFormat:@"%ld", (long)self.movie.year]];
+    if ([self.movie isSeries] || [self.sources.kind isEqualToString:@"series"]) [metaParts addObject:@"Сериал"];
+    if (self.movie.duration.length > 0) [metaParts addObject:self.movie.duration];
+    if (metaParts.count > 0) {
+        UILabel *metaLbl = [[UILabel alloc] initWithFrame:CGRectMake(textX, curY, textW, 22.0)];
+        metaLbl.text = [metaParts componentsJoinedByString:@" · "];
+        metaLbl.textColor = [UIColor colorWithRed:0xE8/255.0 green:0xCC/255.0 blue:0x7A/255.0 alpha:1.0];
+        metaLbl.font = [UIFont boldSystemFontOfSize:14.0];
+        [heroCard addSubview:metaLbl];
+        curY = CGRectGetMaxY(metaLbl.frame) + 10.0;
+    }
+
+    if (![self isPlaceholderSynopsis:self.movie.synopsis]) {
+        UILabel *synLbl = [[UILabel alloc] initWithFrame:CGRectZero];
+        synLbl.text = self.movie.synopsis;
+        synLbl.textColor = [UIColor colorWithRed:0xD8/255.0 green:0xCB/255.0 blue:0xD2/255.0 alpha:1.0];
+        synLbl.font = [UIFont systemFontOfSize:15.0];
+        synLbl.numberOfLines = 0;
+        CGSize synSz = [synLbl.text boundingRectWithSize:CGSizeMake(textW, 1000.0)
+                                                 options:NSStringDrawingUsesLineFragmentOrigin
+                                              attributes:@{ NSFontAttributeName: synLbl.font }
+                                                 context:nil].size;
+        synLbl.frame = CGRectMake(textX, curY, textW, ceil(synSz.height) + 2.0);
+        [heroCard addSubview:synLbl];
+        curY = CGRectGetMaxY(synLbl.frame) + 12.0;
+    }
+
+    CGFloat heroH = MAX(innerPad + posterH + innerPad, curY + innerPad);
+    heroCard.frame = CGRectMake(pad, pad, contentW, heroH);
+
+    // Controls card
+    CGFloat ctrlTop = CGRectGetMaxY(heroCard.frame) + 14.0;
+    UIView *ctrlCard = [[UIView alloc] initWithFrame:CGRectZero];
+    ctrlCard.backgroundColor = [UIColor colorWithRed:0x21/255.0 green:0x1A/255.0 blue:0x1F/255.0 alpha:1.0];
+    ctrlCard.layer.cornerRadius = 12.0;
+    ctrlCard.layer.borderWidth = 1.0;
+    ctrlCard.layer.borderColor = [UIColor colorWithRed:0x34/255.0 green:0x29/255.0 blue:0x31/255.0 alpha:1.0].CGColor;
+    [header addSubview:ctrlCard];
+
+    CGFloat cy = 14.0;
+    CGFloat innerW = contentW - innerPad * 2.0;
+
+    // Status message when loading / unavailable
+    NSString *statusMsg = nil;
+    if (self.loadingSources) {
+        statusMsg = @"Загружаем источники видео...";
+    } else if (self.sourcesErrorText.length > 0) {
+        statusMsg = [NSString stringWithFormat:@"Ошибка: %@", self.sourcesErrorText];
+    } else if (self.sources && [self.sources.kind isEqualToString:@"none"]) {
+        if (self.sources.blocked) {
+            statusMsg = @"Видео заблокировано правообладателем.";
+        } else if (self.sources.fallbacks.count > 0) {
+            NSMutableArray<NSString *> *names = [NSMutableArray array];
+            for (MVFallbackLink *fb in self.sources.fallbacks) {
+                [names addObject:fb.label ?: fb.type];
+            }
+            statusMsg = [NSString stringWithFormat:@"Нет совместимого источника HLS (найдены только веб-плееры: %@).", [names componentsJoinedByString:@", "]];
+        } else {
+            statusMsg = @"Нет совместимого источника для iOS 9.";
+        }
+    }
+
+    if (statusMsg.length > 0) {
+        UILabel *stLbl = [[UILabel alloc] initWithFrame:CGRectZero];
+        stLbl.text = statusMsg;
+        stLbl.textColor = [UIColor colorWithRed:0xD2/255.0 green:0xC4/255.0 blue:0xCC/255.0 alpha:1.0];
+        stLbl.font = [UIFont systemFontOfSize:15.0];
+        stLbl.numberOfLines = 0;
+        CGSize sz = [stLbl.text boundingRectWithSize:CGSizeMake(innerW, 200.0)
+                                             options:NSStringDrawingUsesLineFragmentOrigin
+                                          attributes:@{ NSFontAttributeName: stLbl.font }
+                                             context:nil].size;
+        stLbl.frame = CGRectMake(innerPad, cy, innerW, ceil(sz.height) + 2.0);
+        [ctrlCard addSubview:stLbl];
+        cy = CGRectGetMaxY(stLbl.frame) + 12.0;
+    }
+
+    // Build action buttons
+    NSMutableArray<UIButton *> *buttons = [NSMutableArray array];
+    BOOL isMovieReady = (!self.loadingSources && [self.sources.kind isEqualToString:@"movie"] && self.sources.movieRawHls.length > 0);
+    BOOL isSeriesReady = (!self.loadingSources && [self.sources.kind isEqualToString:@"series"] && self.sources.seasons.count > 0);
+
+    if (isMovieReady) {
+        MVProgress *prog = [[MVStore shared] progressForKpId:self.movie.kpId season:0 episode:@"0"];
+        BOOL canResume = (prog && prog.position > 10.0 && !prog.watched);
+        NSString *playTitle = canResume
+            ? [NSString stringWithFormat:@"▶ Продолжить с %@", [MVStore formatTime:prog.position]]
+            : @"▶ Смотреть";
+        [buttons addObject:[self makeButtonWithTitle:playTitle primary:YES target:self action:@selector(playMovieTapped)]];
+        if (canResume) {
+            [buttons addObject:[self makeButtonWithTitle:@"С начала" primary:NO target:self action:@selector(playMovieFromStartTapped)]];
+        }
+    } else if (isSeriesReady) {
+        MVProgress *latest = [[MVStore shared] latestSeriesProgressForKpId:self.movie.kpId];
+        if (latest && latest.season > 0) {
+            NSString *contTitle = latest.watched
+                ? [NSString stringWithFormat:@"▶ Продолжить (С%ld)", (long)latest.season]
+                : [NSString stringWithFormat:@"▶ Продолжить С%ld Е%@ (%@)", (long)latest.season, latest.episode, [MVStore formatTime:latest.position]];
+            [buttons addObject:[self makeButtonWithTitle:contTitle primary:YES target:self action:@selector(continueSeriesTapped)]];
+        }
+    }
+
+    BOOL fav = [[MVStore shared] isFavorite:self.movie.kpId];
+    [buttons addObject:[self makeButtonWithTitle:(fav ? @"♥ В избранном" : @"♡ В избранное")
+                                         primary:NO
+                                          target:self
+                                          action:@selector(toggleFavoriteTapped)]];
+
+    if (isMovieReady || isSeriesReady) {
+        NSArray<NSString *> *audioNames = [self currentAudioNames];
+        NSString *dubName = (audioNames.count > 0 && (NSUInteger)self.selectedAudioIndex < audioNames.count)
+            ? audioNames[self.selectedAudioIndex]
+            : @"По умолчанию";
+        NSString *dubBtnTitle = [NSString stringWithFormat:@"Озвучка: %@", dubName];
+        [buttons addObject:[self makeButtonWithTitle:dubBtnTitle primary:NO target:self action:@selector(pickAudioTapped:)]];
+
+        NSString *qBtnTitle = [NSString stringWithFormat:@"Качество: %ldp", (long)self.selectedQuality];
+        [buttons addObject:[self makeButtonWithTitle:qBtnTitle primary:NO target:self action:@selector(pickQualityTapped:)]];
+    }
+
+    if (isSeriesReady) {
+        MVSeason *curSeason = [self currentSeasonObject];
+        NSString *sBtnTitle = [NSString stringWithFormat:@"Сезон %ld ▾", (long)(curSeason ? curSeason.season : 1)];
+        [buttons addObject:[self makeButtonWithTitle:sBtnTitle primary:NO target:self action:@selector(pickSeasonTapped:)]];
+    }
+
+    [buttons addObject:[self makeButtonWithTitle:@"Обновить" primary:NO target:self action:@selector(refreshTapped)]];
+
+    cy = [self layoutButtonFlow:buttons inContainer:ctrlCard startY:cy maxWidth:innerW leftX:innerPad];
+    cy += 14.0;
+
+    ctrlCard.frame = CGRectMake(pad, ctrlTop, contentW, cy);
+    CGFloat totalH = CGRectGetMaxY(ctrlCard.frame) + 14.0;
+
+    if (isSeriesReady) {
+        UILabel *epHdr = [[UILabel alloc] initWithFrame:CGRectMake(pad + 4.0, totalH, contentW - 8.0, 26.0)];
+        MVSeason *curSeason = [self currentSeasonObject];
+        epHdr.text = [NSString stringWithFormat:@"Сезон %ld — серии (%lu)",
+                      (long)curSeason.season, (unsigned long)curSeason.episodes.count];
+        epHdr.textColor = [UIColor colorWithRed:0xF2/255.0 green:0xEA/255.0 blue:0xEE/255.0 alpha:1.0];
+        epHdr.font = [UIFont boldSystemFontOfSize:17.0];
+        [header addSubview:epHdr];
+        totalH = CGRectGetMaxY(epHdr.frame) + 8.0;
+    }
+
+    header.frame = CGRectMake(0, 0, width, totalH);
+    self.tableView.tableHeaderView = header;
+}
+
+#pragma mark - Actions
+
+- (void)toggleFavoriteTapped {
+    [[MVStore shared] toggleFavorite:self.movie];
+    [self rebuildHeader];
+}
+
+- (void)refreshTapped {
+    [self loadSourcesRefresh:YES];
+}
+
+- (void)pickAudioTapped:(UIButton *)sender {
+    NSArray<NSString *> *audioNames = [self currentAudioNames];
+    if (audioNames.count == 0) return;
+
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Выберите озвучку"
+                                                                message:nil
+                                                         preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    for (NSUInteger i = 0; i < audioNames.count; i++) {
+        NSString *name = audioNames[i];
+        NSString *label = ((NSInteger)i == self.selectedAudioIndex) ? [@"✓ " stringByAppendingString:name] : name;
+        [ac addAction:[UIAlertAction actionWithTitle:label style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            (void)a;
+            weakSelf.selectedAudioIndex = (NSInteger)i;
+            [[MVStore shared] setSavedAudioIndex:(NSInteger)i];
+            [weakSelf rebuildHeader];
+        }]];
+    }
+    [ac addAction:[UIAlertAction actionWithTitle:@"Отмена" style:UIAlertActionStyleCancel handler:nil]];
+    ac.popoverPresentationController.sourceView = sender;
+    ac.popoverPresentationController.sourceRect = sender.bounds;
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)pickQualityTapped:(UIButton *)sender {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Максимальное качество"
+                                                                message:nil
+                                                         preferredStyle:UIAlertControllerStyleActionSheet];
+    NSArray<NSDictionary *> *opts = @[
+        @{ @"q": @720, @"t": @"720p (оптимально для iPad)" },
+        @{ @"q": @1080, @"t": @"1080p (высокое)" },
+        @{ @"q": @360, @"t": @"360p (экономия)" }
+    ];
+    __weak typeof(self) weakSelf = self;
+    for (NSDictionary *o in opts) {
+        NSInteger q = [o[@"q"] integerValue];
+        NSString *t = (q == self.selectedQuality) ? [@"✓ " stringByAppendingString:o[@"t"]] : o[@"t"];
+        [ac addAction:[UIAlertAction actionWithTitle:t style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            (void)a;
+            weakSelf.selectedQuality = q;
+            [[MVStore shared] setSavedQuality:q];
+            [weakSelf rebuildHeader];
+        }]];
+    }
+    [ac addAction:[UIAlertAction actionWithTitle:@"Отмена" style:UIAlertActionStyleCancel handler:nil]];
+    ac.popoverPresentationController.sourceView = sender;
+    ac.popoverPresentationController.sourceRect = sender.bounds;
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)pickSeasonTapped:(UIButton *)sender {
+    if (!self.sources || self.sources.seasons.count == 0) return;
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Выберите сезон"
+                                                                message:nil
+                                                         preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    for (MVSeason *s in self.sources.seasons) {
+        NSString *title = [NSString stringWithFormat:@"%@Сезон %ld (%lu серий)",
+                           (s.season == self.selectedSeason) ? @"✓ " : @"",
+                           (long)s.season, (unsigned long)s.episodes.count];
+        [ac addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            (void)a;
+            weakSelf.selectedSeason = s.season;
+            NSArray<NSString *> *audio = [weakSelf currentAudioNames];
+            if (audio.count > 0 && (NSUInteger)weakSelf.selectedAudioIndex >= audio.count) {
+                weakSelf.selectedAudioIndex = 0;
+            }
+            [weakSelf rebuildHeader];
+            [weakSelf.tableView reloadData];
+        }]];
+    }
+    [ac addAction:[UIAlertAction actionWithTitle:@"Отмена" style:UIAlertActionStyleCancel handler:nil]];
+    ac.popoverPresentationController.sourceView = sender;
+    ac.popoverPresentationController.sourceRect = sender.bounds;
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)presentPlayerWithSeason:(NSInteger)season episode:(NSString *)episode rawHls:(NSString *)rawHls resumeSec:(double)resumeSec {
+    MVPlayContext *ctx = [[MVPlayContext alloc] init];
+    ctx.kpId = self.movie.kpId;
+    ctx.baseTitle = self.movie.title;
+    ctx.posterUrl = self.movie.posterUrl;
+    ctx.season = season;
+    ctx.episode = episode ?: @"0";
+    ctx.rawHls = rawHls;
+    ctx.audioIndex = self.selectedAudioIndex;
+    ctx.maxHeight = self.selectedQuality;
+    ctx.resumeSeconds = resumeSec;
+    ctx.sources = self.sources;
+
+    MVPlayerViewController *playerVC = [[MVPlayerViewController alloc] init];
+    [self presentViewController:playerVC animated:YES completion:^{
+        [playerVC playWithContext:ctx];
+    }];
+}
+
+- (void)playMovieTapped {
+    if (!self.sources || self.sources.movieRawHls.length == 0) return;
+    MVProgress *prog = [[MVStore shared] progressForKpId:self.movie.kpId season:0 episode:@"0"];
+    double resume = (prog && prog.position > 10.0 && !prog.watched) ? prog.position : 0.0;
+    [self presentPlayerWithSeason:0 episode:@"0" rawHls:self.sources.movieRawHls resumeSec:resume];
+}
+
+- (void)playMovieFromStartTapped {
+    if (!self.sources || self.sources.movieRawHls.length == 0) return;
+    [self presentPlayerWithSeason:0 episode:@"0" rawHls:self.sources.movieRawHls resumeSec:0.0];
+}
+
+- (void)continueSeriesTapped {
+    MVProgress *latest = [[MVStore shared] latestSeriesProgressForKpId:self.movie.kpId];
+    if (!latest || !self.sources) return;
+    for (NSUInteger si = 0; si < self.sources.seasons.count; si++) {
+        MVSeason *s = self.sources.seasons[si];
+        if (s.season != latest.season) continue;
+        for (NSUInteger ei = 0; ei < s.episodes.count; ei++) {
+            MVEpisode *ep = s.episodes[ei];
+            if ([ep.episode isEqualToString:latest.episode]) {
+                if (latest.watched) {
+                    if (ei + 1 < s.episodes.count) {
+                        MVEpisode *nxt = s.episodes[ei + 1];
+                        [self presentPlayerWithSeason:s.season episode:nxt.episode rawHls:nxt.rawHls resumeSec:0.0];
+                        return;
+                    } else if (si + 1 < self.sources.seasons.count && self.sources.seasons[si + 1].episodes.count > 0) {
+                        MVSeason *ns = self.sources.seasons[si + 1];
+                        MVEpisode *nxt = ns.episodes[0];
+                        [self presentPlayerWithSeason:ns.season episode:nxt.episode rawHls:nxt.rawHls resumeSec:0.0];
+                        return;
+                    }
+                }
+                [self presentPlayerWithSeason:s.season episode:ep.episode rawHls:ep.rawHls resumeSec:(latest.watched ? 0.0 : latest.position)];
+                return;
+            }
+        }
+    }
+}
+
+#pragma mark - UITableViewDataSource & Delegate
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    (void)tableView;
+    (void)section;
+    if (self.loadingSources || ![self.sources.kind isEqualToString:@"series"]) return 0;
+    return (NSInteger)[self currentSeasonObject].episodes.count;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    static NSString *const kCellId = @"MVEpisodeCell";
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:kCellId];
+    if (!cell) {
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:kCellId];
+        cell.backgroundColor = [UIColor colorWithRed:0x21/255.0 green:0x1A/255.0 blue:0x1F/255.0 alpha:1.0];
+        cell.textLabel.textColor = [UIColor colorWithRed:0xF2/255.0 green:0xEA/255.0 blue:0xEE/255.0 alpha:1.0];
+        cell.textLabel.font = [UIFont boldSystemFontOfSize:16.0];
+        cell.detailTextLabel.textColor = [UIColor colorWithRed:0xA8/255.0 green:0x99/255.0 blue:0xA2/255.0 alpha:1.0];
+        cell.detailTextLabel.font = [UIFont systemFontOfSize:13.0];
+
+        UILabel *accLbl = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 120.0, 24.0)];
+        accLbl.textAlignment = NSTextAlignmentRight;
+        accLbl.font = [UIFont boldSystemFontOfSize:13.0];
+        cell.accessoryView = accLbl;
+
+        UIView *selBg = [[UIView alloc] init];
+        selBg.backgroundColor = [UIColor colorWithRed:0x34/255.0 green:0x28/255.0 blue:0x30/255.0 alpha:1.0];
+        cell.selectedBackgroundView = selBg;
+    }
+
+    MVSeason *s = [self currentSeasonObject];
+    MVEpisode *ep = s.episodes[(NSUInteger)indexPath.row];
+    cell.textLabel.text = [NSString stringWithFormat:@"Серия %@", ep.episode];
+
+    NSMutableArray<NSString *> *subParts = [NSMutableArray array];
+    if (ep.title.length > 0) [subParts addObject:ep.title];
+    NSString *durStr = [MVStore formatDurationMinutes:ep.duration];
+    if (durStr.length > 0) [subParts addObject:durStr];
+    cell.detailTextLabel.text = [subParts componentsJoinedByString:@" · "];
+
+    UILabel *accLbl = (UILabel *)cell.accessoryView;
+    MVProgress *prog = [[MVStore shared] progressForKpId:self.movie.kpId season:s.season episode:ep.episode];
+    if (prog && prog.watched) {
+        accLbl.text = @"✓ Просмотрено";
+        accLbl.textColor = [UIColor colorWithRed:0x79/255.0 green:0xD4/255.0 blue:0x9B/255.0 alpha:1.0];
+    } else if (prog && prog.position > 10.0) {
+        accLbl.text = prog.duration > 0
+            ? [NSString stringWithFormat:@"%@ / %@", [MVStore formatTime:prog.position], [MVStore formatTime:prog.duration]]
+            : [MVStore formatTime:prog.position];
+        accLbl.textColor = [UIColor colorWithRed:0xC9/255.0 green:0xA6/255.0 blue:0xB6/255.0 alpha:1.0];
+    } else {
+        accLbl.text = @"▶";
+        accLbl.textColor = [UIColor colorWithRed:0xC9/255.0 green:0xA6/255.0 blue:0xB6/255.0 alpha:1.0];
+    }
+
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    MVSeason *s = [self currentSeasonObject];
+    if (!s || (NSUInteger)indexPath.row >= s.episodes.count) return;
+    MVEpisode *ep = s.episodes[(NSUInteger)indexPath.row];
+    MVProgress *prog = [[MVStore shared] progressForKpId:self.movie.kpId season:s.season episode:ep.episode];
+    double resume = (prog && !prog.watched && prog.position > 10.0) ? prog.position : 0.0;
+    [self presentPlayerWithSeason:s.season episode:ep.episode rawHls:ep.rawHls resumeSec:resume];
+}
+
+@end

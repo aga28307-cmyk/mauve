@@ -31,3 +31,10 @@ pc-mauve/node_modules/
 *.exe
 *.msi
 
+# iOS 9 Theos build artifacts & local Cydia repo (DEB attached to GitHub Releases)
+ios9-mauve/.theos/
+ios9-mauve/obj/
+ios9-mauve/packages/
+ios9-mauve/repo/
+*.deb
+
