@@ -338,7 +338,8 @@
         } else if (self.sources.fallbacks.count > 0) {
             NSMutableArray<NSString *> *names = [NSMutableArray array];
             for (MVFallbackLink *fb in self.sources.fallbacks) {
-                [names addObject:fb.label ?: fb.type];
+                NSString *name = fb.label.length > 0 ? fb.label : (fb.type.length > 0 ? fb.type : @"Веб-плеер");
+                [names addObject:name];
             }
             statusMsg = [NSString stringWithFormat:@"Нет совместимого источника HLS (найдены только веб-плееры: %@).", [names componentsJoinedByString:@", "]];
         } else {

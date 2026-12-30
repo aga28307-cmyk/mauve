@@ -348,14 +348,26 @@ function encodeFields(obj) {
   return fields;
 }
 
+function isValidFsDocId(id, maxLen) {
+  return Boolean(
+    id &&
+    id.length >= 1 &&
+    id.length <= maxLen &&
+    !id.includes("/") &&
+    id !== "." &&
+    id !== ".."
+  );
+}
+
 function buildProfileFields(uid, profile) {
-  const now = Date.now();
+  const createdAtMs = Math.max(1, Math.floor(Number(profile.createdAtMs) || 1));
+  const updatedAtMs = Math.max(0, Math.floor(Number(profile.updatedAtMs) || 0));
   return encodeFields({
     uid: String(uid).slice(0, 128),
     email: String(profile.email || "").trim().slice(0, 254),
     displayName: String(profile.displayName || "").trim().slice(0, 80),
-    createdAtMs: Math.max(1, Math.floor(Number(profile.createdAtMs) || now)),
-    updatedAtMs: Math.max(0, Math.floor(Number(profile.updatedAtMs) || now))
+    createdAtMs,
+    updatedAtMs
   });
 }
 
@@ -369,12 +381,11 @@ function buildMovieFields(rec) {
   const userRating = Number.isInteger(Number(rec.userRating))
     ? Math.max(0, Math.min(10, Math.floor(Number(rec.userRating))))
     : 0;
-  return encodeFields({
+  const fields = encodeFields({
     kpId,
     title: String(rec.title || `Фильм #${kpId}`).trim().slice(0, 200) || `Фильм #${kpId}`,
     originalTitle: String(rec.originalTitle || "").trim().slice(0, 200),
     year: Math.max(0, Math.min(2100, Math.floor(Number(rec.year) || 0))),
-    ratingKp,
     mediaType: sanitizeMediaType(rec.mediaType),
     genres,
     posterUrl: sanitizeUrl(rec.posterUrl),
@@ -384,26 +395,31 @@ function buildMovieFields(rec) {
     watchedAtLabel: String(rec.watchedAtLabel || "").trim().slice(0, 64),
     userRating,
     lastPlayedAtMs: Math.max(0, Math.floor(Number(rec.lastPlayedAtMs) || 0)),
-    updatedAtMs: Math.max(1, Math.floor(Number(rec.updatedAtMs) || Date.now())),
+    updatedAtMs: Math.max(1, Math.floor(Number(rec.updatedAtMs) || 1)),
     isDeleted: Boolean(rec.isDeleted)
   });
+  // Always encode ratingKp as Firestore doubleValue so Android getDouble() never crashes on integers (C14)
+  fields.ratingKp = { doubleValue: Number.isFinite(ratingKp) ? ratingKp : 0.0 };
+  return fields;
 }
 
 function buildWishlistFields(item) {
   const itemId = String(item.itemId || item.id || "").trim().slice(0, 64);
-  return encodeFields({
+  const matchedRatingKp = Math.max(0, Math.min(10, Number(item.matchedRatingKp) || 0));
+  const fields = encodeFields({
     itemId,
     rawTitle: String(item.rawTitle || "Фильм").trim().slice(0, 200) || "Фильм",
     isCompleted: Boolean(item.isCompleted),
     matchedKpId: String(item.matchedKpId || "").trim().slice(0, 32),
     matchedTitle: String(item.matchedTitle || "").trim().slice(0, 200),
     matchedYear: Math.max(0, Math.min(2100, Math.floor(Number(item.matchedYear) || 0))),
-    matchedRatingKp: Math.max(0, Math.min(10, Number(item.matchedRatingKp) || 0)),
     matchedMediaType: sanitizeMediaType(item.matchedMediaType),
     matchedPosterUrl: sanitizeUrl(item.matchedPosterUrl),
-    updatedAtMs: Math.max(1, Math.floor(Number(item.updatedAtMs) || Date.now())),
+    updatedAtMs: Math.max(1, Math.floor(Number(item.updatedAtMs) || 1)),
     isDeleted: Boolean(item.isDeleted)
   });
+  fields.matchedRatingKp = { doubleValue: Number.isFinite(matchedRatingKp) ? matchedRatingKp : 0.0 };
+  return fields;
 }
 
 function buildProgressFields(p) {
@@ -412,7 +428,7 @@ function buildProgressFields(p) {
     kpId,
     positionSeconds: Math.max(0, Math.min(86400, Math.floor(Number(p.positionSeconds) || 0))),
     durationSeconds: Math.max(0, Math.min(86400, Math.floor(Number(p.durationSeconds) || 0))),
-    updatedAtMs: Math.max(1, Math.floor(Number(p.updatedAtMs) || Date.now())),
+    updatedAtMs: Math.max(1, Math.floor(Number(p.updatedAtMs) || 1)),
     isDeleted: Boolean(p.isDeleted)
   });
 }
@@ -421,7 +437,7 @@ async function fetchFirestoreCollection(idToken, collectionPath) {
   const docs = [];
   let pageToken = "";
   const headers = { Authorization: `Bearer ${idToken}` };
-  for (let page = 0; page < 10; page++) {
+  for (let page = 0; page < 50; page++) {
     const qs = pageToken ? `?pageSize=200&pageToken=${encodeURIComponent(pageToken)}` : "?pageSize=200";
     const resp = await fetch(`${FIRESTORE_DOC_ROOT}/${collectionPath}${qs}`, {
       headers,
@@ -461,8 +477,8 @@ export async function firestorePullSnapshot({ idToken, uid }) {
         uid: decoded.uid || cleanUid,
         email: decoded.email || "",
         displayName: decoded.displayName || "",
-        createdAtMs: Number(decoded.createdAtMs) || Date.now(),
-        updatedAtMs: Number(decoded.updatedAtMs) || Date.now()
+        createdAtMs: Number(decoded.createdAtMs) > 0 ? Number(decoded.createdAtMs) : 1,
+        updatedAtMs: Number(decoded.updatedAtMs) >= 0 ? Number(decoded.updatedAtMs) : 0
       };
     }
   } else if (profResp.status !== 404) {
@@ -526,45 +542,54 @@ export async function firestorePullSnapshot({ idToken, uid }) {
 
 export async function firestorePushChanges({ idToken, uid, profile, movies = [], wishlist = [], progress = [] }) {
   const cleanUid = String(uid || "").trim();
-  if (!cleanUid || !idToken) throw new Error("Требуется авторизация.");
+  if (!cleanUid || !idToken || !isValidFsDocId(cleanUid, 128)) throw new Error("Требуется авторизация.");
 
+  const encUid = encodeURIComponent(cleanUid);
   const writes = [];
   if (profile && profile.email) {
+    const fields = buildProfileFields(cleanUid, profile);
     writes.push({
       update: {
-        name: `${FIRESTORE_DOC_PREFIX}/users/${cleanUid}`,
-        fields: buildProfileFields(cleanUid, profile)
-      }
+        name: `${FIRESTORE_DOC_PREFIX}/users/${encUid}`,
+        fields
+      },
+      updateMask: { fieldPaths: Object.keys(fields) }
     });
   }
   for (const m of movies) {
     const kpId = String(m.kpId || "").trim().slice(0, 32);
-    if (!kpId) continue;
+    if (!isValidFsDocId(kpId, 32)) continue;
+    const fields = buildMovieFields({ ...m, kpId });
     writes.push({
       update: {
-        name: `${FIRESTORE_DOC_PREFIX}/users/${cleanUid}/library/${kpId}`,
-        fields: buildMovieFields({ ...m, kpId })
-      }
+        name: `${FIRESTORE_DOC_PREFIX}/users/${encUid}/library/${encodeURIComponent(kpId)}`,
+        fields
+      },
+      updateMask: { fieldPaths: Object.keys(fields) }
     });
   }
   for (const w of wishlist) {
     const itemId = String(w.itemId || w.id || "").trim().slice(0, 64);
-    if (!itemId) continue;
+    if (!isValidFsDocId(itemId, 64)) continue;
+    const fields = buildWishlistFields({ ...w, itemId });
     writes.push({
       update: {
-        name: `${FIRESTORE_DOC_PREFIX}/users/${cleanUid}/wishlist/${itemId}`,
-        fields: buildWishlistFields({ ...w, itemId })
-      }
+        name: `${FIRESTORE_DOC_PREFIX}/users/${encUid}/wishlist/${encodeURIComponent(itemId)}`,
+        fields
+      },
+      updateMask: { fieldPaths: Object.keys(fields) }
     });
   }
   for (const p of progress) {
     const kpId = String(p.kpId || "").trim().slice(0, 32);
-    if (!kpId) continue;
+    if (!isValidFsDocId(kpId, 32)) continue;
+    const fields = buildProgressFields({ ...p, kpId });
     writes.push({
       update: {
-        name: `${FIRESTORE_DOC_PREFIX}/users/${cleanUid}/progress/${kpId}`,
-        fields: buildProgressFields({ ...p, kpId })
-      }
+        name: `${FIRESTORE_DOC_PREFIX}/users/${encUid}/progress/${encodeURIComponent(kpId)}`,
+        fields
+      },
+      updateMask: { fieldPaths: Object.keys(fields) }
     });
   }
 

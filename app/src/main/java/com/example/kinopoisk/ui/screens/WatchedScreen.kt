@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -68,7 +69,6 @@ import com.example.kinopoisk.ui.components.MauveSegmentedSwitch
 import com.example.kinopoisk.ui.components.MauveSwipeTones
 import com.example.kinopoisk.ui.components.MauveTelegramSwipeRow
 import com.example.kinopoisk.ui.components.MoviePosterArtwork
-import com.example.kinopoisk.ui.components.TelegramGroupedSection
 import com.example.kinopoisk.ui.components.TelegramSwipeAction
 import com.example.kinopoisk.ui.components.TelegramSwipeGroupState
 import com.example.kinopoisk.ui.components.rememberTelegramSwipeGroupState
@@ -373,32 +373,37 @@ fun WatchedScreen(
                     }
                 }
             } else if (viewMode == 0) {
-                item(key = "watched_list", contentType = "watched_list") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TelegramGroupedSection {
-                            filteredWatched.forEachIndexed { index, watchedItem ->
-                                val kpId = watchedItem.movie.kpId
-                                WatchedSwipeRow(
-                                    item = watchedItem,
-                                    isLiked = kpId in likedIds,
-                                    isInWishlist = kpId in wishlistIds,
-                                    swipeGroupState = swipeGroupState,
-                                    onPlay = { onPlayMovie(watchedItem.movie) },
-                                    onToggleLiked = { onToggleLiked(watchedItem.movie) },
-                                    onToggleWishlist = { onToggleWishlist(watchedItem.movie) },
-                                    onRemove = { onRemoveWatched(kpId) },
-                                    showDivider = index < filteredWatched.lastIndex
-                                )
-                            }
-                        }
-
-                        Text(
-                            text = "Свайп вправо — лайк · свайп влево — действия",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.textMuted,
-                            modifier = Modifier.padding(horizontal = 6.dp)
+                itemsIndexed(
+                    items = filteredWatched,
+                    key = { _, watchedItem -> "watched_row_${watchedItem.movie.kpId}" },
+                    contentType = { _, _ -> "watched_row" }
+                ) { _, watchedItem ->
+                    val kpId = watchedItem.movie.kpId
+                    LiquidGlassCard(
+                        shape = RoundedCornerShape(MauveTokens.RadiusCard),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        WatchedSwipeRow(
+                            item = watchedItem,
+                            isLiked = kpId in likedIds,
+                            isInWishlist = kpId in wishlistIds,
+                            swipeGroupState = swipeGroupState,
+                            onPlay = { onPlayMovie(watchedItem.movie) },
+                            onToggleLiked = { onToggleLiked(watchedItem.movie) },
+                            onToggleWishlist = { onToggleWishlist(watchedItem.movie) },
+                            onRemove = { onRemoveWatched(kpId) },
+                            showDivider = false
                         )
                     }
+                }
+
+                item(key = "watched_swipe_hint", contentType = "watched_swipe_hint") {
+                    Text(
+                        text = "Свайп вправо — лайк · свайп влево — действия",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textMuted,
+                        modifier = Modifier.padding(horizontal = 6.dp)
+                    )
                 }
             } else {
                 items(

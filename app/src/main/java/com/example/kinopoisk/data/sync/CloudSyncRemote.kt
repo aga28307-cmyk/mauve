@@ -97,13 +97,19 @@ class FirestoreCloudSyncRemote : CloudSyncRemote {
                 operations.add(userRef to profile.toFirestoreMap())
             }
             movies.forEach { rec ->
-                operations.add(userRef.collection("library").document(rec.kpId) to rec.toFirestoreMap())
+                if (isValidDocId(rec.kpId, maxLen = 32)) {
+                    operations.add(userRef.collection("library").document(rec.kpId) to rec.toFirestoreMap())
+                }
             }
             wishlist.forEach { item ->
-                operations.add(userRef.collection("wishlist").document(item.itemId) to item.toFirestoreMap())
+                if (isValidDocId(item.itemId, maxLen = 64)) {
+                    operations.add(userRef.collection("wishlist").document(item.itemId) to item.toFirestoreMap())
+                }
             }
             progress.forEach { prog ->
-                operations.add(userRef.collection("progress").document(prog.kpId) to prog.toFirestoreMap())
+                if (isValidDocId(prog.kpId, maxLen = 32)) {
+                    operations.add(userRef.collection("progress").document(prog.kpId) to prog.toFirestoreMap())
+                }
             }
 
             // Firestore batch limit is 500 writes; chunk safely at 400
@@ -224,35 +230,60 @@ class FirestoreCloudSyncRemote : CloudSyncRemote {
             "isDeleted" to isDeleted
         )
 
-        private fun DocumentSnapshot.toProfileEntity(uid: String): UserProfileEntity? {
+        private fun isValidDocId(id: String, maxLen: Int): Boolean {
+            return id.isNotBlank() &&
+                id.length <= maxLen &&
+                !id.contains('/') &&
+                id != "." &&
+                id != ".."
+        }
+
+        private fun DocumentSnapshot.safeDouble(field: String): Double {
+            return when (val raw = get(field)) {
+                is Number -> raw.toDouble().takeIf { it.isFinite() } ?: 0.0
+                is String -> raw.toDoubleOrNull()?.takeIf { it.isFinite() } ?: 0.0
+                else -> 0.0
+            }
+        }
+
+        private fun DocumentSnapshot.safeLong(field: String, defaultValue: Long = 0L): Long {
+            return when (val raw = get(field)) {
+                is Number -> raw.toLong()
+                is String -> raw.toLongOrNull() ?: defaultValue
+                else -> defaultValue
+            }
+        }
+
+        private fun DocumentSnapshot.toProfileEntity(uid: String): UserProfileEntity? = runCatching {
             if (!exists()) return null
             val email = getString("email") ?: return null
-            return UserProfileEntity(
+            if (email.isBlank()) return null
+            UserProfileEntity(
                 uid = getString("uid") ?: uid,
                 email = email,
                 displayName = getString("displayName").orEmpty(),
-                createdAtEpochMs = getLong("createdAtMs") ?: System.currentTimeMillis(),
-                updatedAtEpochMs = getLong("updatedAtMs") ?: System.currentTimeMillis(),
+                createdAtEpochMs = safeLong("createdAtMs", System.currentTimeMillis()),
+                updatedAtEpochMs = safeLong("updatedAtMs", System.currentTimeMillis()),
                 lastSyncedAtEpochMs = System.currentTimeMillis(),
                 syncPending = false
             )
-        }
+        }.getOrNull()
 
-        private fun DocumentSnapshot.toMovieEntity(ownerUid: String): UserMovieRecordEntity? {
+        private fun DocumentSnapshot.toMovieEntity(ownerUid: String): UserMovieRecordEntity? = runCatching {
             val kpId = getString("kpId") ?: id
             if (kpId.isBlank()) return null
             val genresRaw = (get("genres") as? List<*>)
                 ?.mapNotNull { it as? String }
                 ?.filter { it.isNotBlank() }
                 .orEmpty()
-            val rawUserRating = getLong("userRating")?.toInt() ?: 0
-            return UserMovieRecordEntity(
+            val rawUserRating = safeLong("userRating", 0L).toInt()
+            UserMovieRecordEntity(
                 ownerUid = ownerUid,
                 kpId = kpId,
                 title = getString("title").orEmpty().ifBlank { "Фильм #$kpId" },
                 originalTitle = getString("originalTitle").orEmpty(),
-                year = getLong("year")?.toInt() ?: 0,
-                ratingKp = getDouble("ratingKp") ?: 0.0,
+                year = safeLong("year", 0L).toInt(),
+                ratingKp = safeDouble("ratingKp"),
                 mediaType = getString("mediaType") ?: MediaType.FILM.name,
                 genresCsv = genresRaw.joinToString(","),
                 posterUrl = getString("posterUrl").orEmpty(),
@@ -261,47 +292,47 @@ class FirestoreCloudSyncRemote : CloudSyncRemote {
                 isWatched = getBoolean("isWatched") ?: false,
                 watchedAtLabel = getString("watchedAtLabel").orEmpty(),
                 userRating = rawUserRating.takeIf { it in 1..10 },
-                lastPlayedAtEpochMs = getLong("lastPlayedAtMs") ?: 0L,
-                updatedAtEpochMs = getLong("updatedAtMs") ?: 1L,
+                lastPlayedAtEpochMs = safeLong("lastPlayedAtMs", 0L),
+                updatedAtEpochMs = safeLong("updatedAtMs", 1L).coerceAtLeast(1L),
                 isDeleted = getBoolean("isDeleted") ?: false,
                 syncPending = false
             )
-        }
+        }.getOrNull()
 
-        private fun DocumentSnapshot.toWishlistEntity(ownerUid: String): WishlistRecordEntity? {
+        private fun DocumentSnapshot.toWishlistEntity(ownerUid: String): WishlistRecordEntity? = runCatching {
             val itemId = getString("itemId") ?: id
             if (itemId.isBlank()) return null
             val matchedKpId = getString("matchedKpId")?.takeIf { it.isNotBlank() }
-            return WishlistRecordEntity(
+            WishlistRecordEntity(
                 ownerUid = ownerUid,
                 itemId = itemId,
                 rawTitle = getString("rawTitle").orEmpty().ifBlank { "Фильм" },
                 isCompleted = getBoolean("isCompleted") ?: false,
                 matchedKpId = matchedKpId,
                 matchedTitle = getString("matchedTitle")?.takeIf { it.isNotBlank() },
-                matchedYear = getLong("matchedYear")?.toInt() ?: 0,
-                matchedRatingKp = getDouble("matchedRatingKp") ?: 0.0,
+                matchedYear = safeLong("matchedYear", 0L).toInt(),
+                matchedRatingKp = safeDouble("matchedRatingKp"),
                 matchedMediaType = getString("matchedMediaType") ?: MediaType.FILM.name,
                 matchedPosterUrl = getString("matchedPosterUrl").orEmpty(),
-                updatedAtEpochMs = getLong("updatedAtMs") ?: 1L,
+                updatedAtEpochMs = safeLong("updatedAtMs", 1L).coerceAtLeast(1L),
                 isDeleted = getBoolean("isDeleted") ?: false,
                 syncPending = false
             )
-        }
+        }.getOrNull()
 
-        private fun DocumentSnapshot.toProgressEntity(ownerUid: String): PlaybackProgressEntity? {
+        private fun DocumentSnapshot.toProgressEntity(ownerUid: String): PlaybackProgressEntity? = runCatching {
             val kpId = getString("kpId") ?: id
             if (kpId.isBlank()) return null
-            return PlaybackProgressEntity(
+            PlaybackProgressEntity(
                 ownerUid = ownerUid,
                 kpId = kpId,
-                positionSeconds = getLong("positionSeconds") ?: 0L,
-                durationSeconds = getLong("durationSeconds") ?: 0L,
-                updatedAtEpochMs = getLong("updatedAtMs") ?: 1L,
+                positionSeconds = safeLong("positionSeconds", 0L),
+                durationSeconds = safeLong("durationSeconds", 0L),
+                updatedAtEpochMs = safeLong("updatedAtMs", 1L).coerceAtLeast(1L),
                 isDeleted = getBoolean("isDeleted") ?: false,
                 syncPending = false
             )
-        }
+        }.getOrNull()
 
         private fun mapFirestoreError(error: Throwable): IllegalStateException {
             val msg = when (error) {

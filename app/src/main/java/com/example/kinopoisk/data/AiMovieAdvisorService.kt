@@ -243,9 +243,10 @@ class AiMovieAdvisorService(
         )
 
         val jsonBody = mapAdapter.toJson(payloadMap)
-        val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$apiKey"
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent"
         val request = Request.Builder()
             .url(url)
+            .header("x-goog-api-key", apiKey.trim())
             .post(jsonBody.toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
 
@@ -255,13 +256,21 @@ class AiMovieAdvisorService(
         }
 
         val parsedDraft = parseGeminiJsonResponse(responseText) ?: return null
+        val watchedIds = watchedMovies.map { it.kpId }.toSet()
         val resolvedRecommendations = mutableListOf<RecommendedMovie>()
         val seenIds = mutableSetOf<String>()
 
         for (item in parsedDraft.items) {
-            val matchedMovie = findLocalByTitle(item.title)
-                ?: catalogRepository.searchOnline(item.title).firstOrNull()
+            val matchedMovie = findLocalByTitle(item.title, item.year)
+                ?: catalogRepository.searchOnline(item.title).let { online ->
+                    if (item.year > 1900) {
+                        online.firstOrNull { kotlin.math.abs(it.year - item.year) <= 1 } ?: online.firstOrNull()
+                    } else {
+                        online.firstOrNull()
+                    }
+                }
                 ?: continue
+            if (matchedMovie.kpId in watchedIds) continue
             if (seenIds.add(matchedMovie.kpId)) {
                 resolvedRecommendations.add(
                     RecommendedMovie(
@@ -284,6 +293,7 @@ class AiMovieAdvisorService(
 
     internal data class ParsedLlmItem(
         val title: String,
+        val year: Int = 0,
         val matchPercent: Int,
         val reason: String
     )
@@ -299,9 +309,16 @@ class AiMovieAdvisorService(
         val firstCandidate = candidates.firstOrNull() as? Map<*, *> ?: return null
         val content = firstCandidate["content"] as? Map<*, *> ?: return null
         val parts = content["parts"] as? List<*> ?: return null
-        val text = (parts.firstOrNull() as? Map<*, *>)?.get("text") as? String ?: return null
-
-        return parseAdvisorJsonPayload(text)
+        // Gemini 2.5 models may include thinking parts (`thought == true`); scan non-thought text parts
+        val candidateTexts = parts.mapNotNull { part ->
+            val pMap = part as? Map<*, *> ?: return@mapNotNull null
+            if (pMap["thought"] == true) return@mapNotNull null
+            (pMap["text"] as? String)?.takeIf { it.isNotBlank() }
+        }
+        for (text in candidateTexts) {
+            parseAdvisorJsonPayload(text)?.let { return it }
+        }
+        return null
     }
 
     internal fun parseAdvisorJsonPayload(rawJsonOrMarkdown: String): ParsedLlmDraft? {
@@ -325,21 +342,35 @@ class AiMovieAdvisorService(
             val map = entry as? Map<*, *> ?: return@mapNotNull null
             val title = (map["title"] as? String)?.trim().orEmpty()
             if (title.isBlank()) return@mapNotNull null
+            val year = (map["year"] as? Number)?.toInt() ?: 0
             val pct = (map["matchPercent"] as? Number)?.toInt() ?: 92
             val reason = (map["reason"] as? String)?.trim().orEmpty()
-            ParsedLlmItem(title = title, matchPercent = pct, reason = reason)
+            ParsedLlmItem(title = title, year = year, matchPercent = pct, reason = reason)
         }
         return ParsedLlmDraft(summary = summary, items = items)
     }
 
-    private fun findLocalByTitle(title: String): CatalogMovie? {
+    private fun findLocalByTitle(title: String, expectedYear: Int = 0): CatalogMovie? {
         val lower = title.trim().lowercase()
         val all = catalogRepository.getAllCuratedMovies()
-        return all.firstOrNull {
+        val exactMatches = all.filter {
             it.title.equals(lower, ignoreCase = true) ||
                 it.originalTitle.equals(lower, ignoreCase = true)
-        } ?: all.firstOrNull {
-            it.title.lowercase().contains(lower) || lower.contains(it.title.lowercase())
+        }
+        if (exactMatches.isNotEmpty()) {
+            return if (expectedYear > 1900) {
+                exactMatches.firstOrNull { it.year == 0 || kotlin.math.abs(it.year - expectedYear) <= 1 }
+            } else {
+                exactMatches.first()
+            }
+        }
+        // Only allow substring match for sufficiently long titles with close length & matching year
+        if (lower.length < 5) return null
+        return all.firstOrNull { movie ->
+            val t = movie.title.lowercase()
+            val lenClose = kotlin.math.abs(t.length - lower.length) <= 6
+            val yearOk = expectedYear <= 1900 || movie.year <= 1900 || kotlin.math.abs(movie.year - expectedYear) <= 1
+            lenClose && yearOk && (t.contains(lower) || lower.contains(t))
         }
     }
 

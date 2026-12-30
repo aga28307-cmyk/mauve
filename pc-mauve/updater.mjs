@@ -7,6 +7,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import crypto from "node:crypto";
 import { spawn } from "node:child_process";
 
 const FIREBASE_PROJECT_ID = "mauve-2facb";
@@ -116,9 +117,45 @@ function decodeFsValue(val) {
   return null;
 }
 
+function isValidHttpsUrl(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || "").trim());
+    if (u.protocol !== "https:") return false;
+    if (/[\r\n\0<>|&^`"$]/.test(u.href)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function isDirectWindowsInstaller(url) {
-  const lower = String(url || "").toLowerCase();
-  return lower.includes(".exe") || lower.includes(".msi") || lower.includes("/releases/download/");
+  if (!isValidHttpsUrl(url)) return false;
+  try {
+    const pathname = new URL(url).pathname.toLowerCase();
+    return pathname.endsWith(".exe") || pathname.endsWith(".msi");
+  } catch {
+    return false;
+  }
+}
+
+function normalizeSha256(raw) {
+  const clean = String(raw || "").trim().replace(/^sha256:/i, "").toLowerCase();
+  return /^[0-9a-f]{64}$/.test(clean) ? clean : "";
+}
+
+function computeFileSha256(filePath) {
+  const hash = crypto.createHash("sha256");
+  const fd = fs.openSync(filePath, "r");
+  const buf = Buffer.alloc(64 * 1024);
+  try {
+    let bytesRead = 0;
+    while ((bytesRead = fs.readSync(fd, buf, 0, buf.length, null)) > 0) {
+      hash.update(buf.subarray(0, bytesRead));
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return hash.digest("hex");
 }
 
 function parseFirestoreDoc(doc) {
@@ -139,6 +176,7 @@ function parseFirestoreDoc(doc) {
   return {
     versionName,
     downloadUrl,
+    sha256: normalizeSha256(win.sha256 || plain.windowsSha256 || ""),
     isDirectInstaller: isDirectWindowsInstaller(downloadUrl),
     releaseNotes: String(win.releaseNotes || plain.releaseNotes || "").trim(),
     publishedAt: String(win.publishedAt || plain.publishedAt || "").trim().slice(0, 10),
@@ -160,6 +198,7 @@ function parseGithubRelease(json, repo) {
   return {
     versionName,
     downloadUrl,
+    sha256: normalizeSha256(exeAsset?.digest || ""),
     isDirectInstaller: isDirectWindowsInstaller(downloadUrl),
     releaseNotes: notes,
     publishedAt: String(json?.published_at || "").slice(0, 10),
@@ -179,6 +218,7 @@ function parseCustomManifest(json) {
   return {
     versionName,
     downloadUrl,
+    sha256: normalizeSha256(win?.sha256 || json?.sha256 || ""),
     isDirectInstaller: isDirectWindowsInstaller(downloadUrl),
     releaseNotes: String(win?.releaseNotes || json?.releaseNotes || "").trim(),
     publishedAt: String(win?.publishedAt || json?.publishedAt || "").trim().slice(0, 10),
@@ -255,12 +295,25 @@ export function createDesktopUpdater(currentVersion) {
     lastCheckedAtMs: 0
   };
   let activeAbort = null;
+  let activeDownloadSeq = 0;
 
   function getSnapshot() {
     return {
       ...state,
       config: loadUpdateConfig()
     };
+  }
+
+  function verifyCachedInstaller(filePath, release) {
+    if (!filePath || !fs.existsSync(filePath)) return false;
+    const size = fs.statSync(filePath).size;
+    if (size < 50_000) return false;
+    if (release?.fileSizeBytes > 0 && size !== release.fileSizeBytes) return false;
+    if (release?.sha256) {
+      const actual = computeFileSha256(filePath);
+      if (actual !== release.sha256) return false;
+    }
+    return true;
   }
 
   async function checkUpdates(silent = false) {
@@ -290,19 +343,18 @@ export function createDesktopUpdater(currentVersion) {
 
     const handleNewerRelease = (release) => {
       const safeVer = normalizeVersion(release.versionName).replace(/[^0-9A-Za-z._-]/g, "_") || "latest";
-      const ext = release.downloadUrl.toLowerCase().includes(".msi") ? ".msi" : ".exe";
+      const ext = release.downloadUrl.toLowerCase().endsWith(".msi") ? ".msi" : ".exe";
       const expectedFile = path.join(UPDATES_DIR, `Mauve-Setup-${safeVer}${ext}`);
-      const alreadyDownloaded =
-        fs.existsSync(expectedFile) &&
-        fs.statSync(expectedFile).size >= Math.max(50_000, release.fileSizeBytes || 0);
+      const alreadyDownloaded = verifyCachedInstaller(expectedFile, release);
 
       if (alreadyDownloaded) {
+        const size = fs.statSync(expectedFile).size;
         state = {
           ...state,
           status: "READY_TO_INSTALL",
           release,
-          downloadedBytes: fs.statSync(expectedFile).size,
-          totalBytes: fs.statSync(expectedFile).size,
+          downloadedBytes: size,
+          totalBytes: size,
           downloadProgress: 1,
           downloadedFilePath: expectedFile,
           errorMessage: "",
@@ -432,6 +484,9 @@ export function createDesktopUpdater(currentVersion) {
     if (!release || !release.downloadUrl) {
       throw new Error("Нет доступной ссылки для скачивания");
     }
+    if (!isValidHttpsUrl(release.downloadUrl)) {
+      throw new Error("Загрузка обновлений разрешена только по HTTPS");
+    }
     if (state.status === "DOWNLOADING") return getSnapshot();
 
     ensureDir(UPDATES_DIR);
@@ -446,12 +501,13 @@ export function createDesktopUpdater(currentVersion) {
     }
 
     const safeVer = normalizeVersion(release.versionName).replace(/[^0-9A-Za-z._-]/g, "_") || "latest";
-    const ext = release.downloadUrl.toLowerCase().includes(".msi") ? ".msi" : ".exe";
+    const ext = new URL(release.downloadUrl).pathname.toLowerCase().endsWith(".msi") ? ".msi" : ".exe";
     const tmpFile = path.join(UPDATES_DIR, `Mauve-Setup-${safeVer}${ext}.tmp`);
     const finalFile = path.join(UPDATES_DIR, `Mauve-Setup-${safeVer}${ext}`);
 
     const controller = new AbortController();
     activeAbort = controller;
+    const downloadSeq = ++activeDownloadSeq;
 
     state = {
       ...state,
@@ -464,6 +520,7 @@ export function createDesktopUpdater(currentVersion) {
     };
 
     (async () => {
+      let out = null;
       try {
         const resp = await fetch(release.downloadUrl, {
           headers: { "User-Agent": `MauveDesktop/${currentVersion}` },
@@ -476,60 +533,95 @@ export function createDesktopUpdater(currentVersion) {
         if (ct.includes("text/html")) {
           throw new Error("Ссылка ведёт на HTML-страницу, а не на EXE-установщик");
         }
-        const total = Number(resp.headers.get("content-length")) || release.fileSizeBytes || 0;
-        state = { ...state, totalBytes: total };
+        const headerTotal = Number(resp.headers.get("content-length")) || 0;
+        const expectedTotal = headerTotal || release.fileSizeBytes || 0;
+        if (downloadSeq === activeDownloadSeq) {
+          state = { ...state, totalBytes: expectedTotal };
+        }
 
-        const out = fs.createWriteStream(tmpFile);
+        out = fs.createWriteStream(tmpFile);
+        const hasher = crypto.createHash("sha256");
         let downloaded = 0;
         const reader = resp.body.getReader();
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
-          downloaded += value.byteLength;
-          out.write(Buffer.from(value));
-          state = {
-            ...state,
-            downloadedBytes: downloaded,
-            totalBytes: total,
-            downloadProgress: total > 0 ? Math.min(1, downloaded / total) : 0
-          };
+          if (controller.signal.aborted || downloadSeq !== activeDownloadSeq) {
+            throw Object.assign(new Error("Cancelled"), { name: "AbortError" });
+          }
+          const chunk = Buffer.from(value);
+          downloaded += chunk.byteLength;
+          hasher.update(chunk);
+          if (!out.write(chunk)) {
+            await new Promise((resolve) => out.once("drain", resolve));
+          }
+          if (downloadSeq === activeDownloadSeq) {
+            state = {
+              ...state,
+              downloadedBytes: downloaded,
+              totalBytes: expectedTotal,
+              downloadProgress: expectedTotal > 0 ? Math.min(1, downloaded / expectedTotal) : 0
+            };
+          }
         }
         await new Promise((resolve, reject) => {
           out.end((err) => (err ? reject(err) : resolve()));
         });
+        out = null;
 
         if (downloaded < 50_000) {
-          try { fs.unlinkSync(tmpFile); } catch { /* ignore */ }
           throw new Error("Скачанный установщик повреждён или слишком мал");
         }
+        if (headerTotal > 0 && downloaded !== headerTotal) {
+          throw new Error(`Неполная загрузка установщика (${downloaded} из ${headerTotal} байт)`);
+        }
+        if (release.fileSizeBytes > 0 && downloaded !== release.fileSizeBytes) {
+          throw new Error("Размер установщика не совпадает с манифестом релиза");
+        }
+        const computedSha = hasher.digest("hex");
+        if (release.sha256 && computedSha !== release.sha256) {
+          throw new Error("Контрольная сумма SHA-256 установщика не совпадает");
+        }
+
         if (fs.existsSync(finalFile)) fs.unlinkSync(finalFile);
         fs.renameSync(tmpFile, finalFile);
 
-        state = {
-          ...state,
-          status: "READY_TO_INSTALL",
-          downloadedBytes: downloaded,
-          totalBytes: Math.max(total, downloaded),
-          downloadProgress: 1,
-          downloadedFilePath: finalFile,
-          errorMessage: ""
-        };
-      } catch (err) {
-        try { if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile); } catch { /* ignore */ }
-        if (controller.signal.aborted) {
+        if (downloadSeq === activeDownloadSeq) {
           state = {
             ...state,
-            status: state.release ? "AVAILABLE" : "IDLE",
-            downloadProgress: 0,
-            downloadedBytes: 0,
+            status: "READY_TO_INSTALL",
+            downloadedBytes: downloaded,
+            totalBytes: Math.max(expectedTotal, downloaded),
+            downloadProgress: 1,
+            downloadedFilePath: finalFile,
             errorMessage: ""
           };
-        } else {
-          state = {
-            ...state,
-            status: "ERROR",
-            errorMessage: err?.message || "Не удалось скачать установщик"
-          };
+        }
+      } catch (err) {
+        if (out) {
+          await new Promise((resolve) => {
+            out.once("close", resolve);
+            out.destroy();
+          });
+          out = null;
+        }
+        try { if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile); } catch { /* ignore */ }
+        if (downloadSeq === activeDownloadSeq) {
+          if (controller.signal.aborted) {
+            state = {
+              ...state,
+              status: state.release ? "AVAILABLE" : "IDLE",
+              downloadProgress: 0,
+              downloadedBytes: 0,
+              errorMessage: ""
+            };
+          } else {
+            state = {
+              ...state,
+              status: "ERROR",
+              errorMessage: err?.message || "Не удалось скачать установщик"
+            };
+          }
         }
       } finally {
         if (activeAbort === controller) activeAbort = null;
@@ -540,6 +632,7 @@ export function createDesktopUpdater(currentVersion) {
   }
 
   function cancelDownload() {
+    activeDownloadSeq++;
     if (activeAbort) {
       activeAbort.abort();
       activeAbort = null;
@@ -553,32 +646,60 @@ export function createDesktopUpdater(currentVersion) {
     return getSnapshot();
   }
 
+  function openValidatedHttpsInBrowser(rawUrl) {
+    if (!isValidHttpsUrl(rawUrl)) {
+      throw new Error("Разрешены только безопасные HTTPS-ссылки");
+    }
+    const cleanUrl = new URL(rawUrl).href;
+    // Use rundll32 directly (no cmd.exe shell parsing -> immune to command injection)
+    spawn("rundll32.exe", ["url.dll,FileProtocolHandler", cleanUrl], {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true
+    }).unref();
+    return cleanUrl;
+  }
+
   function launchInstaller() {
     const filePath = state.downloadedFilePath;
     if (filePath && fs.existsSync(filePath)) {
+      if (!verifyCachedInstaller(filePath, state.release)) {
+        try { fs.unlinkSync(filePath); } catch { /* ignore */ }
+        state = {
+          ...state,
+          status: state.release ? "AVAILABLE" : "ERROR",
+          downloadedFilePath: "",
+          errorMessage: "Проверка целостности установщика не пройдена. Скачайте обновление повторно."
+        };
+        throw new Error(state.errorMessage);
+      }
+
       ensureDir(UPDATES_DIR);
       const hostPid = Number(process.env.MAUVE_HOST_PID || 0);
       const helperScript = path.join(UPDATES_DIR, "apply-update.cmd");
       const safeInstaller = filePath.replace(/"/g, "");
+      const isMsi = safeInstaller.toLowerCase().endsWith(".msi");
+      // Kill ONLY Mauve.exe without /T so the detached helper/installer is never killed!
       const killLines = hostPid > 0
-        ? `taskkill /PID ${hostPid} /T /F >nul 2>&1\r\ntaskkill /IM Mauve.exe /T /F >nul 2>&1`
-        : `taskkill /IM Mauve.exe /T /F >nul 2>&1`;
+        ? `taskkill /PID ${hostPid} /F >nul 2>&1\r\ntaskkill /IM Mauve.exe /F >nul 2>&1`
+        : `taskkill /IM Mauve.exe /F >nul 2>&1`;
 
-      // Detached update helper: waits for HTTP response to flush, cleanly closes Mauve.exe,
-      // runs the installer silently with auto-relaunch, then cleans itself up.
+      const launchLine = isMsi
+        ? `start "" msiexec.exe /i "${safeInstaller}" /qb /norestart`
+        : `start "" "${safeInstaller}" /SILENT /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /NORESTART`;
+
       const bat = [
         "@echo off",
         "chcp 65001 >nul 2>&1",
         "ping 127.0.0.1 -n 2 >nul",
         killLines,
         "ping 127.0.0.1 -n 2 >nul",
-        `start "" "${safeInstaller}" /SILENT /CLOSEAPPLICATIONS /FORCECLOSEAPPLICATIONS /NORESTART`,
+        launchLine,
         "del \"%~f0\" >nul 2>&1"
       ].join("\r\n");
 
       fs.writeFileSync(helperScript, bat, "utf8");
 
-      // Spawn helper via cmd.exe detached (breaks away from MauveHost Job Object via SilentBreakawayOk)
       spawn("cmd.exe", ["/c", "start", "", "/min", "cmd.exe", "/c", helperScript], {
         detached: true,
         stdio: "ignore",
@@ -588,18 +709,15 @@ export function createDesktopUpdater(currentVersion) {
       return { launched: true, mode: "installer", closing: true, filePath };
     }
     const url = state.release?.downloadUrl;
-    if (url && /^https?:\/\//i.test(url)) {
-      spawn("cmd", ["/c", "start", "", url], { detached: true, stdio: "ignore" }).unref();
-      return { launched: true, mode: "browser", url };
+    if (url && isValidHttpsUrl(url)) {
+      const cleanUrl = openValidatedHttpsInBrowser(url);
+      return { launched: true, mode: "browser", url: cleanUrl };
     }
     throw new Error("Файл обновления не найден");
   }
 
   function openExternalUrl(url) {
-    if (!url || !/^https?:\/\//i.test(url)) {
-      throw new Error("Некорректная ссылка");
-    }
-    spawn("cmd", ["/c", "start", "", url], { detached: true, stdio: "ignore" }).unref();
+    openValidatedHttpsInBrowser(url);
     return { ok: true };
   }
 

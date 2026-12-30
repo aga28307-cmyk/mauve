@@ -22,8 +22,11 @@ interface MauveDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertProfile(profile: UserProfileEntity)
 
-    @Query("UPDATE user_profiles SET syncPending = 0, lastSyncedAtEpochMs = :syncedAtMs WHERE uid = :uid")
-    suspend fun markProfileSynced(uid: String, syncedAtMs: Long)
+    @Query("UPDATE user_profiles SET syncPending = 0, lastSyncedAtEpochMs = :syncedAtMs WHERE uid = :uid AND updatedAtEpochMs <= :expectedUpdatedAtMs")
+    suspend fun markProfileSyncedIfNotNewer(uid: String, syncedAtMs: Long, expectedUpdatedAtMs: Long)
+
+    @Query("UPDATE user_profiles SET lastSyncedAtEpochMs = :syncedAtMs WHERE uid = :uid")
+    suspend fun updateProfileLastSyncedAt(uid: String, syncedAtMs: Long)
 
     // ========================
     // Movie Records (Favorites, Likes, Watched, Ratings, History)
@@ -47,8 +50,8 @@ interface MauveDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertMovieRecords(records: List<UserMovieRecordEntity>)
 
-    @Query("UPDATE user_movie_records SET syncPending = 0 WHERE ownerUid = :ownerUid AND kpId IN (:kpIds)")
-    suspend fun markMovieRecordsSynced(ownerUid: String, kpIds: List<String>)
+    @Query("UPDATE user_movie_records SET syncPending = 0 WHERE ownerUid = :ownerUid AND kpId = :kpId AND updatedAtEpochMs <= :expectedUpdatedAtMs")
+    suspend fun markMovieRecordSyncedIfNotNewer(ownerUid: String, kpId: String, expectedUpdatedAtMs: Long)
 
     @Query("DELETE FROM user_movie_records WHERE ownerUid = :ownerUid")
     suspend fun deleteAllMovieRecordsForOwner(ownerUid: String)
@@ -75,8 +78,8 @@ interface MauveDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertWishlistRecords(records: List<WishlistRecordEntity>)
 
-    @Query("UPDATE wishlist_records SET syncPending = 0 WHERE ownerUid = :ownerUid AND itemId IN (:itemIds)")
-    suspend fun markWishlistRecordsSynced(ownerUid: String, itemIds: List<String>)
+    @Query("UPDATE wishlist_records SET syncPending = 0 WHERE ownerUid = :ownerUid AND itemId = :itemId AND updatedAtEpochMs <= :expectedUpdatedAtMs")
+    suspend fun markWishlistRecordSyncedIfNotNewer(ownerUid: String, itemId: String, expectedUpdatedAtMs: Long)
 
     @Query("DELETE FROM wishlist_records WHERE ownerUid = :ownerUid")
     suspend fun deleteAllWishlistForOwner(ownerUid: String)
@@ -103,8 +106,8 @@ interface MauveDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertProgressBatch(records: List<PlaybackProgressEntity>)
 
-    @Query("UPDATE playback_progress SET syncPending = 0 WHERE ownerUid = :ownerUid AND kpId IN (:kpIds)")
-    suspend fun markProgressSynced(ownerUid: String, kpIds: List<String>)
+    @Query("UPDATE playback_progress SET syncPending = 0 WHERE ownerUid = :ownerUid AND kpId = :kpId AND updatedAtEpochMs <= :expectedUpdatedAtMs")
+    suspend fun markProgressSyncedIfNotNewer(ownerUid: String, kpId: String, expectedUpdatedAtMs: Long)
 
     @Query("DELETE FROM playback_progress WHERE ownerUid = :ownerUid")
     suspend fun deleteAllProgressForOwner(ownerUid: String)

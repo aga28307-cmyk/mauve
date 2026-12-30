@@ -6,27 +6,46 @@ static NSString *MVStr(id obj) {
     return @"";
 }
 
+static NSInteger MVInt(id obj) {
+    if ([obj isKindOfClass:[NSNumber class]]) return [(NSNumber *)obj integerValue];
+    if ([obj isKindOfClass:[NSString class]]) return [(NSString *)obj integerValue];
+    return 0;
+}
+
+static double MVDouble(id obj) {
+    if ([obj isKindOfClass:[NSNumber class]]) return [(NSNumber *)obj doubleValue];
+    if ([obj isKindOfClass:[NSString class]]) return [(NSString *)obj doubleValue];
+    return 0.0;
+}
+
+static BOOL MVBool(id obj) {
+    if ([obj isKindOfClass:[NSNumber class]]) return [(NSNumber *)obj boolValue];
+    if ([obj isKindOfClass:[NSString class]]) return [(NSString *)obj boolValue];
+    return NO;
+}
+
 @implementation MVMovie
 
 - (instancetype)initWithDictionary:(NSDictionary *)dict {
     self = [super init];
-    if (self && [dict isKindOfClass:[NSDictionary class]]) {
-        _kpId = MVStr(dict[@"kpId"]);
-        _title = MVStr(dict[@"title"]);
-        _originalTitle = MVStr(dict[@"originalTitle"]);
-        _year = [dict[@"year"] integerValue];
-        _ratingKp = [dict[@"ratingKp"] doubleValue];
-        NSString *mt = MVStr(dict[@"mediaType"]);
+    if (self) {
+        NSDictionary *safeDict = [dict isKindOfClass:[NSDictionary class]] ? dict : @{};
+        _kpId = MVStr(safeDict[@"kpId"]);
+        _title = MVStr(safeDict[@"title"]);
+        _originalTitle = MVStr(safeDict[@"originalTitle"]);
+        _year = MVInt(safeDict[@"year"]);
+        _ratingKp = MVDouble(safeDict[@"ratingKp"]);
+        NSString *mt = MVStr(safeDict[@"mediaType"]);
         _mediaType = mt.length > 0 ? mt : @"FILM";
-        _duration = MVStr(dict[@"duration"]);
-        _synopsis = MVStr(dict[@"synopsis"]);
-        NSString *poster = MVStr(dict[@"posterUrl"]);
-        if (poster.length == 0) poster = MVStr(dict[@"poster"]);
+        _duration = MVStr(safeDict[@"duration"]);
+        _synopsis = MVStr(safeDict[@"synopsis"]);
+        NSString *poster = MVStr(safeDict[@"posterUrl"]);
+        if (poster.length == 0) poster = MVStr(safeDict[@"poster"]);
         if (poster.length == 0 && _kpId.length > 0) {
             poster = [NSString stringWithFormat:@"https://st.kp.yandex.net/images/film_big/%@.jpg", _kpId];
         }
         _posterUrl = poster;
-        _savedAt = [dict[@"at"] doubleValue];
+        _savedAt = MVDouble(safeDict[@"at"]);
     }
     return self;
 }
@@ -80,17 +99,18 @@ static NSString *MVStr(id obj) {
 
 - (instancetype)initWithDictionary:(NSDictionary *)dict {
     self = [super init];
-    if (self && [dict isKindOfClass:[NSDictionary class]]) {
-        _kpId = MVStr(dict[@"kpId"]);
-        _season = [dict[@"s"] integerValue];
-        NSString *ep = MVStr(dict[@"e"]);
+    if (self) {
+        NSDictionary *safeDict = [dict isKindOfClass:[NSDictionary class]] ? dict : @{};
+        _kpId = MVStr(safeDict[@"kpId"]);
+        _season = MVInt(safeDict[@"s"]);
+        NSString *ep = MVStr(safeDict[@"e"]);
         _episode = ep.length > 0 ? ep : @"0";
-        _position = [dict[@"t"] doubleValue];
-        _duration = [dict[@"d"] doubleValue];
-        _updatedAt = [dict[@"at"] doubleValue];
-        _title = MVStr(dict[@"title"]);
-        _posterUrl = MVStr(dict[@"poster"]);
-        _watched = [dict[@"watched"] boolValue];
+        _position = MVDouble(safeDict[@"t"]);
+        _duration = MVDouble(safeDict[@"d"]);
+        _updatedAt = MVDouble(safeDict[@"at"]);
+        _title = MVStr(safeDict[@"title"]);
+        _posterUrl = MVStr(safeDict[@"poster"]);
+        _watched = MVBool(safeDict[@"watched"]);
     }
     return self;
 }

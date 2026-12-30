@@ -10,7 +10,8 @@ interface LocalUserStore {
     fun observeProfile(uid: String): Flow<UserProfileEntity?>
     suspend fun getProfile(uid: String): UserProfileEntity?
     suspend fun upsertProfile(profile: UserProfileEntity)
-    suspend fun markProfileSynced(uid: String, syncedAtMs: Long)
+    suspend fun markProfileSynced(uid: String, syncedAtMs: Long, expectedUpdatedAtMs: Long = Long.MAX_VALUE)
+    suspend fun updateProfileLastSyncedAt(uid: String, syncedAtMs: Long)
 
     fun observeActiveMovieRecords(ownerUid: String): Flow<List<UserMovieRecordEntity>>
     suspend fun getAllMovieRecords(ownerUid: String): List<UserMovieRecordEntity>
@@ -18,7 +19,7 @@ interface LocalUserStore {
     suspend fun getPendingMovieRecords(ownerUid: String): List<UserMovieRecordEntity>
     suspend fun upsertMovieRecord(record: UserMovieRecordEntity)
     suspend fun upsertMovieRecords(records: List<UserMovieRecordEntity>)
-    suspend fun markMovieRecordsSynced(ownerUid: String, kpIds: List<String>)
+    suspend fun markMovieRecordsSynced(ownerUid: String, syncedTimestampsByKpId: Map<String, Long>)
 
     fun observeActiveWishlist(ownerUid: String): Flow<List<WishlistRecordEntity>>
     suspend fun getAllWishlistRecords(ownerUid: String): List<WishlistRecordEntity>
@@ -26,7 +27,7 @@ interface LocalUserStore {
     suspend fun getPendingWishlistRecords(ownerUid: String): List<WishlistRecordEntity>
     suspend fun upsertWishlistRecord(record: WishlistRecordEntity)
     suspend fun upsertWishlistRecords(records: List<WishlistRecordEntity>)
-    suspend fun markWishlistRecordsSynced(ownerUid: String, itemIds: List<String>)
+    suspend fun markWishlistRecordsSynced(ownerUid: String, syncedTimestampsByItemId: Map<String, Long>)
 
     fun observeActiveProgress(ownerUid: String): Flow<List<PlaybackProgressEntity>>
     suspend fun getAllProgress(ownerUid: String): List<PlaybackProgressEntity>
@@ -34,7 +35,7 @@ interface LocalUserStore {
     suspend fun getPendingProgress(ownerUid: String): List<PlaybackProgressEntity>
     suspend fun upsertProgress(record: PlaybackProgressEntity)
     suspend fun upsertProgressBatch(records: List<PlaybackProgressEntity>)
-    suspend fun markProgressSynced(ownerUid: String, kpIds: List<String>)
+    suspend fun markProgressSynced(ownerUid: String, syncedTimestampsByKpId: Map<String, Long>)
 
     fun observePendingSyncCount(ownerUid: String): Flow<Int>
     suspend fun clearOwnerData(ownerUid: String)
@@ -46,7 +47,10 @@ class RoomLocalUserStore(
     override fun observeProfile(uid: String): Flow<UserProfileEntity?> = dao.observeProfile(uid)
     override suspend fun getProfile(uid: String): UserProfileEntity? = dao.getProfile(uid)
     override suspend fun upsertProfile(profile: UserProfileEntity) = dao.upsertProfile(profile)
-    override suspend fun markProfileSynced(uid: String, syncedAtMs: Long) = dao.markProfileSynced(uid, syncedAtMs)
+    override suspend fun markProfileSynced(uid: String, syncedAtMs: Long, expectedUpdatedAtMs: Long) =
+        dao.markProfileSyncedIfNotNewer(uid, syncedAtMs, expectedUpdatedAtMs)
+    override suspend fun updateProfileLastSyncedAt(uid: String, syncedAtMs: Long) =
+        dao.updateProfileLastSyncedAt(uid, syncedAtMs)
 
     override fun observeActiveMovieRecords(ownerUid: String): Flow<List<UserMovieRecordEntity>> =
         dao.observeActiveMovieRecords(ownerUid)
@@ -60,8 +64,10 @@ class RoomLocalUserStore(
     override suspend fun upsertMovieRecords(records: List<UserMovieRecordEntity>) {
         if (records.isNotEmpty()) dao.upsertMovieRecords(records)
     }
-    override suspend fun markMovieRecordsSynced(ownerUid: String, kpIds: List<String>) {
-        if (kpIds.isNotEmpty()) dao.markMovieRecordsSynced(ownerUid, kpIds)
+    override suspend fun markMovieRecordsSynced(ownerUid: String, syncedTimestampsByKpId: Map<String, Long>) {
+        syncedTimestampsByKpId.forEach { (kpId, updatedAtMs) ->
+            dao.markMovieRecordSyncedIfNotNewer(ownerUid, kpId, updatedAtMs)
+        }
     }
 
     override fun observeActiveWishlist(ownerUid: String): Flow<List<WishlistRecordEntity>> =
@@ -76,8 +82,10 @@ class RoomLocalUserStore(
     override suspend fun upsertWishlistRecords(records: List<WishlistRecordEntity>) {
         if (records.isNotEmpty()) dao.upsertWishlistRecords(records)
     }
-    override suspend fun markWishlistRecordsSynced(ownerUid: String, itemIds: List<String>) {
-        if (itemIds.isNotEmpty()) dao.markWishlistRecordsSynced(ownerUid, itemIds)
+    override suspend fun markWishlistRecordsSynced(ownerUid: String, syncedTimestampsByItemId: Map<String, Long>) {
+        syncedTimestampsByItemId.forEach { (itemId, updatedAtMs) ->
+            dao.markWishlistRecordSyncedIfNotNewer(ownerUid, itemId, updatedAtMs)
+        }
     }
 
     override fun observeActiveProgress(ownerUid: String): Flow<List<PlaybackProgressEntity>> =
@@ -92,8 +100,10 @@ class RoomLocalUserStore(
     override suspend fun upsertProgressBatch(records: List<PlaybackProgressEntity>) {
         if (records.isNotEmpty()) dao.upsertProgressBatch(records)
     }
-    override suspend fun markProgressSynced(ownerUid: String, kpIds: List<String>) {
-        if (kpIds.isNotEmpty()) dao.markProgressSynced(ownerUid, kpIds)
+    override suspend fun markProgressSynced(ownerUid: String, syncedTimestampsByKpId: Map<String, Long>) {
+        syncedTimestampsByKpId.forEach { (kpId, updatedAtMs) ->
+            dao.markProgressSyncedIfNotNewer(ownerUid, kpId, updatedAtMs)
+        }
     }
 
     override fun observePendingSyncCount(ownerUid: String): Flow<Int> = dao.observePendingSyncCount(ownerUid)

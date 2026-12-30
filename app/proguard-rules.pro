@@ -15,18 +15,21 @@
 }
 
 # Keep Navigation 3 @Serializable NavKey destinations, Room entities, and Firestore DTOs
--keep,includedescriptorclasses class com.example.kinopoisk.ui.*Destination** { *; }
+-keep,includedescriptorclasses class com.example.kinopoisk.ui.**Destination** { *; }
 -keep,includedescriptorclasses class com.example.kinopoisk.data.** { *; }
 -keep,includedescriptorclasses class com.example.kinopoisk.domain.** { *; }
 -keep class * extends androidx.room.RoomDatabase
 -dontwarn androidx.room.paging.**
 
-# Keep kotlinx.serialization generated serializers & companions
--keepclassmembers class **$$serializer {
-    static <fields>;
+# Keep kotlinx.serialization generated serializers & Kotlin Companion serializer() entry points
+-keepattributes *Annotation*, InnerClasses
+-keep,includedescriptorclasses class com.example.kinopoisk.**$$serializer { *; }
+-keepclassmembers class com.example.kinopoisk.**$Companion {
+    kotlinx.serialization.KSerializer serializer(...);
 }
 -keepclassmembers class * {
-    public static kotlinx.serialization.KSerializer serializer();
+    @kotlinx.serialization.Serializable <fields>;
+    public static kotlinx.serialization.KSerializer serializer(...);
 }
 
 # Prevent cross-package IllegalAccessError on Kotlin stdlib text/collections hierarchies under R8

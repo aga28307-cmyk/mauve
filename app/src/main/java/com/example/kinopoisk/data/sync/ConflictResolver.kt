@@ -146,18 +146,25 @@ object ConflictResolver {
 
         val deltaMs = abs(local.updatedAtEpochMs - remote.updatedAtEpochMs)
 
-        // Explicit deletion (e.g., movie completed or reset to start) respects strict LWW
+        // Explicit deletion (e.g., movie completed or reset to start) respects strict LWW;
+        // on exact timestamp tie, prefer non-deleted deterministically to prevent ping-pong.
         if (local.isDeleted != remote.isDeleted) {
-            return if (local.updatedAtEpochMs >= remote.updatedAtEpochMs) {
-                Resolution(local.copy(syncPending = true), needsPushToCloud = true)
-            } else {
-                Resolution(remote.copy(syncPending = false), needsPushToCloud = false)
+            return when {
+                local.updatedAtEpochMs > remote.updatedAtEpochMs ->
+                    Resolution(local.copy(syncPending = true), needsPushToCloud = true)
+                remote.updatedAtEpochMs > local.updatedAtEpochMs ->
+                    Resolution(remote.copy(syncPending = false), needsPushToCloud = false)
+                !local.isDeleted ->
+                    Resolution(local.copy(syncPending = true), needsPushToCloud = true)
+                else ->
+                    Resolution(remote.copy(syncPending = false), needsPushToCloud = false)
             }
         }
 
+        val maxDuration = maxOf(local.durationSeconds, remote.durationSeconds)
+
         // Within clock-skew window while both active -> keep the further playback position
         if (!local.isDeleted && deltaMs <= PROGRESS_CLOCK_SKEW_WINDOW_MS) {
-            val maxDuration = maxOf(local.durationSeconds, remote.durationSeconds)
             return if (local.positionSeconds > remote.positionSeconds) {
                 Resolution(
                     merged = local.copy(
@@ -180,22 +187,23 @@ object ConflictResolver {
             }
         }
 
-        // Outside clock-skew window -> strict Last-Write-Wins
+        // Outside clock-skew window -> strict Last-Write-Wins (preserving intentional rewind & duration)
         return if (local.updatedAtEpochMs > remote.updatedAtEpochMs) {
             Resolution(
                 merged = local.copy(
-                    durationSeconds = maxOf(local.durationSeconds, remote.durationSeconds),
+                    durationSeconds = maxDuration,
                     syncPending = true
                 ),
                 needsPushToCloud = true
             )
         } else {
+            val needsPush = maxDuration > remote.durationSeconds
             Resolution(
                 merged = remote.copy(
-                    durationSeconds = maxOf(local.durationSeconds, remote.durationSeconds),
-                    syncPending = false
+                    durationSeconds = maxDuration,
+                    syncPending = needsPush
                 ),
-                needsPushToCloud = false
+                needsPushToCloud = needsPush
             )
         }
     }

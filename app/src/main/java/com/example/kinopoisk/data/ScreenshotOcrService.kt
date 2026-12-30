@@ -23,11 +23,18 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 class ScreenshotOcrService(
-    private val httpClient: OkHttpClient = defaultClient()
+    private val httpClient: OkHttpClient = defaultClient(),
+    private val apiKeyProvider: () -> String = { DEFAULT_OCR_API_KEY }
 ) {
     private val mapAdapter = Moshi.Builder().build().adapter<Map<String, Any?>>(
         Types.newParameterizedType(Map::class.java, String::class.java, Any::class.java)
     )
+
+    internal sealed interface OcrParseOutcome {
+        data class Success(val text: String) : OcrParseOutcome
+        data class Empty(val hint: String? = null) : OcrParseOutcome
+        data class ApiError(val message: String, val isRateOrSizeLimit: Boolean) : OcrParseOutcome
+    }
 
     suspend fun extractTextFromImage(context: Context, uri: Uri): Result<String> =
         withContext(Dispatchers.IO) {
@@ -37,23 +44,23 @@ class ScreenshotOcrService(
 
                 // Engine 1 natively supports Cyrillic (rus) + Latin simultaneously.
                 // Engine 2 does NOT support Cyrillic and mangles Russian letters into Latin lookalikes.
-                val primaryText = runOcrRequest(
-                    jpegBytes = jpegBytes,
-                    language = "rus",
-                    engine = "1"
-                )
-                if (!primaryText.isNullOrBlank()) {
-                    return@runCatching primaryText
+                when (val primary = runOcrRequest(jpegBytes, language = "rus", engine = "1")) {
+                    is OcrParseOutcome.Success -> return@runCatching primary.text
+                    is OcrParseOutcome.ApiError -> {
+                        // Do not waste a second request if the server already returned a rate/size/auth error
+                        if (primary.isRateOrSizeLimit) {
+                            error(primary.message)
+                        }
+                    }
+                    is OcrParseOutcome.Empty -> Unit
                 }
 
-                // Fallback to Engine 2 (auto/Latin) if Engine 1 returned empty (e.g. stylized English posters)
-                val fallbackText = runOcrRequest(
-                    jpegBytes = jpegBytes,
-                    language = "eng",
-                    engine = "2"
-                )
-                fallbackText?.takeIf { it.isNotBlank() }
-                    ?: error("На скриншоте не удалось распознать названия фильмов")
+                // Fallback to Engine 2 (Latin) if Engine 1 returned empty (e.g. stylized English posters)
+                when (val fallback = runOcrRequest(jpegBytes, language = "eng", engine = "2")) {
+                    is OcrParseOutcome.Success -> fallback.text
+                    is OcrParseOutcome.ApiError -> error(fallback.message)
+                    is OcrParseOutcome.Empty -> error("На скриншоте не удалось распознать названия фильмов")
+                }
             }
         }
 
@@ -61,7 +68,7 @@ class ScreenshotOcrService(
         jpegBytes: ByteArray,
         language: String,
         engine: String
-    ): String? {
+    ): OcrParseOutcome {
         val requestBody = MultipartBody.Builder()
             .setType(MultipartBody.FORM)
             .addFormDataPart("language", language)
@@ -79,25 +86,81 @@ class ScreenshotOcrService(
 
         val request = Request.Builder()
             .url(OCR_ENDPOINT)
-            .header("apikey", PUBLIC_API_KEY)
+            .header("apikey", apiKeyProvider())
             .post(requestBody)
             .build()
 
         return runCatching {
             httpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return null
-                parseOcrResponseText(response.body.string())
+                if (response.code == 429) {
+                    return OcrParseOutcome.ApiError(
+                        "Превышен лимит запросов OCR. Попробуйте через минуту или вставьте текст вручную.",
+                        isRateOrSizeLimit = true
+                    )
+                }
+                if (!response.isSuccessful) {
+                    return OcrParseOutcome.ApiError(
+                        "Сервис распознавания временно недоступен (HTTP ${response.code}).",
+                        isRateOrSizeLimit = false
+                    )
+                }
+                parseOcrOutcome(response.body.string())
             }
-        }.getOrNull()
+        }.getOrElse { err ->
+            OcrParseOutcome.ApiError(
+                err.message ?: "Ошибка сети при распознавании скриншота.",
+                isRateOrSizeLimit = false
+            )
+        }
     }
 
-    internal fun parseOcrResponseText(rawJson: String): String? {
-        val map = runCatching { mapAdapter.fromJson(rawJson) }.getOrNull() ?: return null
-        val parsedResults = map["ParsedResults"] as? List<*> ?: return null
+    internal fun parseOcrOutcome(rawJson: String): OcrParseOutcome {
+        val map = runCatching { mapAdapter.fromJson(rawJson) }.getOrNull()
+            ?: return OcrParseOutcome.ApiError("Некорректный ответ OCR-сервиса.", isRateOrSizeLimit = false)
+
+        val isErrored = (map["IsErroredOnProcessing"] as? Boolean) == true
+        val exitCode = (map["OCRExitCode"] as? Number)?.toInt() ?: 1
+        if (isErrored || exitCode >= 3) {
+            val rawErr = when (val errField = map["ErrorMessage"]) {
+                is List<*> -> errField.filterIsInstance<String>().joinToString(" ").trim()
+                is String -> errField.trim()
+                else -> (map["ErrorDetails"] as? String).orEmpty().trim()
+            }
+            val lower = rawErr.lowercase()
+            val isLimit = lower.contains("limit") ||
+                lower.contains("size") ||
+                lower.contains("1024") ||
+                lower.contains("maximum") ||
+                lower.contains("rate") ||
+                lower.contains("key")
+            val humanMsg = when {
+                lower.contains("size") || lower.contains("1024") ->
+                    "Скриншот слишком большой для OCR. Попробуйте обрезать изображение."
+                lower.contains("limit") || lower.contains("rate") ->
+                    "Сервис OCR временно перегружен. Повторите чуть позже или вставьте текст."
+                rawErr.isNotBlank() -> "Ошибка OCR: $rawErr"
+                else -> "Сервис OCR вернул ошибку обработки."
+            }
+            return OcrParseOutcome.ApiError(humanMsg, isRateOrSizeLimit = isLimit)
+        }
+
+        val parsedResults = map["ParsedResults"] as? List<*> ?: return OcrParseOutcome.Empty()
         val raw = parsedResults.mapNotNull { entry ->
             (entry as? Map<*, *>)?.get("ParsedText") as? String
         }.joinToString("\n")
-        return sanitizeOcrText(raw)
+        val cleaned = sanitizeOcrText(raw)
+        return if (!cleaned.isNullOrBlank()) {
+            OcrParseOutcome.Success(cleaned)
+        } else {
+            OcrParseOutcome.Empty()
+        }
+    }
+
+    internal fun parseOcrResponseText(rawJson: String): String? {
+        return when (val outcome = parseOcrOutcome(rawJson)) {
+            is OcrParseOutcome.Success -> outcome.text
+            else -> null
+        }
     }
 
     internal fun sanitizeOcrText(raw: String): String? {
@@ -154,13 +217,35 @@ class ScreenshotOcrService(
 
         // Dark-mode screenshots (white text on dark background) hurt OCR Engine 1 accuracy.
         // Auto-detect dark background and invert + boost contrast to crisp dark text on white.
-        val prepared = enhanceForOcr(scaled)
+        var prepared = enhanceForOcr(scaled)
         if (prepared !== scaled) scaled.recycle()
 
-        val out = ByteArrayOutputStream()
-        prepared.compress(Bitmap.CompressFormat.JPEG, 88, out)
-        prepared.recycle()
-        return out.toByteArray()
+        // Adaptively compress (and downscale if still > 950 KB) to guarantee <= 1 MB ocr.space free limit
+        var bytes = ByteArray(0)
+        try {
+            for (scaleStep in 0..2) {
+                for (quality in intArrayOf(86, 74, 62, 50)) {
+                    val out = ByteArrayOutputStream()
+                    prepared.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                    bytes = out.toByteArray()
+                    if (bytes.size <= MAX_UPLOAD_BYTES) {
+                        return bytes
+                    }
+                }
+                if (scaleStep < 2) {
+                    val nextW = (prepared.width * 0.78f).roundToInt().coerceAtLeast(320)
+                    val nextH = (prepared.height * 0.78f).roundToInt().coerceAtLeast(320)
+                    val smaller = Bitmap.createScaledBitmap(prepared, nextW, nextH, true)
+                    if (smaller !== prepared) {
+                        prepared.recycle()
+                        prepared = smaller
+                    }
+                }
+            }
+            return bytes
+        } finally {
+            if (!prepared.isRecycled) prepared.recycle()
+        }
     }
 
     private fun enhanceForOcr(source: Bitmap): Bitmap {
@@ -173,7 +258,6 @@ class ScreenshotOcrService(
         val contrast = 1.35f
         val translate = (-0.5f * contrast + 0.5f) * 255f
         val adjust = if (isDarkScreenshot) {
-            // Invert dark-mode UI to black text on light paper + boost contrast
             ColorMatrix(
                 floatArrayOf(
                     -contrast, 0f, 0f, 0f, 255f - translate,
@@ -222,8 +306,9 @@ class ScreenshotOcrService(
 
     companion object {
         private const val OCR_ENDPOINT = "https://api.ocr.space/parse/image"
-        private const val PUBLIC_API_KEY = "helloworld"
+        private const val DEFAULT_OCR_API_KEY = "helloworld"
         private const val MAX_DIMENSION_PX = 1600
+        private const val MAX_UPLOAD_BYTES = 950_000
         private const val DARK_LUMA_THRESHOLD = 115f
 
         private fun defaultClient(): OkHttpClient {
@@ -231,6 +316,7 @@ class ScreenshotOcrService(
                 .connectTimeout(12, TimeUnit.SECONDS)
                 .readTimeout(24, TimeUnit.SECONDS)
                 .writeTimeout(24, TimeUnit.SECONDS)
+                .callTimeout(32, TimeUnit.SECONDS)
                 .build()
         }
     }

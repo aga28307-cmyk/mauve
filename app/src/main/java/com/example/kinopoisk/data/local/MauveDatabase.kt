@@ -29,7 +29,7 @@ abstract class MauveDatabase : RoomDatabase() {
                     MauveDatabase::class.java,
                     "mauve_local.db"
                 )
-                    .fallbackToDestructiveMigration(dropAllTables = true)
+                    // Never drop user tables silently on future schema upgrades; add explicit Migration objects
                     .build()
                     .also { INSTANCE = it }
             }

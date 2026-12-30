@@ -1,6 +1,7 @@
 ﻿#Requires -Version 5.1
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
 $InstallerDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $ProjectDir   = Split-Path -Parent $InstallerDir
@@ -128,6 +129,10 @@ Copy-Item (Join-Path $InstallerDir 'host\Mauve.exe.config') $StagingDir -Force
 
 $NodeCmd = Get-Command node.exe -ErrorAction SilentlyContinue
 if (-not $NodeCmd) { throw "node.exe not found in PATH" }
+$NodeArch = (& $NodeCmd.Source -p "process.arch").Trim()
+if ($NodeArch -ne 'x64') {
+    throw "Expected 64-bit node.exe (x64), found '$NodeArch' at $($NodeCmd.Source)"
+}
 Copy-Item $NodeCmd.Source (Join-Path $StagingDir 'runtime\node.exe') -Force
 
 Copy-Item (Join-Path $ProjectDir 'server.mjs') (Join-Path $StagingDir 'app\') -Force

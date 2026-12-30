@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -94,7 +95,6 @@ import com.example.kinopoisk.ui.components.MauveSecondaryButton
 import com.example.kinopoisk.ui.components.MauveSwipeTones
 import com.example.kinopoisk.ui.components.MauveTelegramSwipeRow
 import com.example.kinopoisk.ui.components.MoviePosterArtwork
-import com.example.kinopoisk.ui.components.TelegramGroupedSection
 import com.example.kinopoisk.ui.components.TelegramSwipeAction
 import com.example.kinopoisk.ui.components.TelegramSwipeGroupState
 import com.example.kinopoisk.ui.components.rememberTelegramSwipeGroupState
@@ -346,33 +346,38 @@ fun WishlistScreen(
                     }
                 }
             } else {
-                item(key = "wl_list", contentType = "wl_list") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TelegramGroupedSection {
-                            visibleItems.forEachIndexed { index, item ->
-                                val isLiked = item.matchedMovie?.kpId?.let { it in likedIds } == true
-                                WishlistMovieRow(
-                                    item = item,
-                                    isLiked = isLiked,
-                                    swipeGroupState = swipeGroupState,
-                                    initialRevealTrailing = previewRevealItemId == item.id,
-                                    onToggleCompleted = { onToggleCompleted(item.id) },
-                                    onPlay = { item.matchedMovie?.let(onPlayMovie) },
-                                    onToggleLiked = { item.matchedMovie?.let(onToggleLiked) },
-                                    onRetryMatch = { onRetryMatch(item.id) },
-                                    onRemove = { onRemoveItem(item.id) },
-                                    showDivider = index < visibleItems.lastIndex
-                                )
-                            }
-                        }
-
-                        Text(
-                            text = "Свайп вправо — отметить · свайп влево — действия",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.textMuted,
-                            modifier = Modifier.padding(horizontal = 6.dp)
+                itemsIndexed(
+                    items = visibleItems,
+                    key = { _, item -> "wl_row_${item.id}" },
+                    contentType = { _, _ -> "wl_row" }
+                ) { _, item ->
+                    val isLiked = item.matchedMovie?.kpId?.let { it in likedIds } == true
+                    LiquidGlassCard(
+                        shape = RoundedCornerShape(MauveTokens.RadiusCard),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        WishlistMovieRow(
+                            item = item,
+                            isLiked = isLiked,
+                            swipeGroupState = swipeGroupState,
+                            initialRevealTrailing = previewRevealItemId == item.id,
+                            onToggleCompleted = { onToggleCompleted(item.id) },
+                            onPlay = { item.matchedMovie?.let(onPlayMovie) },
+                            onToggleLiked = { item.matchedMovie?.let(onToggleLiked) },
+                            onRetryMatch = { onRetryMatch(item.id) },
+                            onRemove = { onRemoveItem(item.id) },
+                            showDivider = false
                         )
                     }
+                }
+
+                item(key = "wl_swipe_hint", contentType = "wl_swipe_hint") {
+                    Text(
+                        text = "Свайп вправо — отметить · свайп влево — действия",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textMuted,
+                        modifier = Modifier.padding(horizontal = 6.dp)
+                    )
                 }
             }
         }

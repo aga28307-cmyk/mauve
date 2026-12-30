@@ -1,20 +1,22 @@
 {
   "publishedAt": "2026-12-30",
-  "releaseNotes": "Живые онлайн-рекомендации (Wikidata + Кинопоиск с кнопкой обновления), настройки качества видео и озвучки по умолчанию, переработанное лаконичное боковое меню, 6 новых тем оформления, 8 новых акцентных цветов и выбор цвета фона (все классические темы и акценты сохранены).",
+  "releaseNotes": "Этап 1 исправлений по итогам 50-агентного аудита: закрыты все 17 критических и ключевые высокоприоритетные баги на Android, Windows PC и iPad (iOS 9) — безопасность автообновлений (SHA-256, HTTPS, фикс Command Injection и самоубийства инсталлятора), потокобезопасная синхронизация Room/Firestore (паритет doubleValue/Long, защита от потери правок), стабильность списков, OCR и Gemini 2.5, фиксы CSS/CSP и OOM/NSNull на iOS 9.",
   "mandatory": false,
   "android": {
-    "versionName": "1.4.0",
-    "versionCode": 16,
-    "downloadUrl": "https://github.com/aga28307-cmyk/mauve/releases/download/v1.4.0/mauve-1.4.0-release.apk",
-    "fileSizeBytes": 0,
-    "releaseNotes": "Живые рекомендации, качество и озвучка по умолчанию в настройках, чистое боковое меню, новые темы оформления, новая палитра акцентов и настройка цвета фона.",
+    "versionName": "1.4.1",
+    "versionCode": 17,
+    "downloadUrl": "https://github.com/aga28307-cmyk/mauve/releases/download/v1.4.1/mauve-1.4.1-release.apk",
+    "fileSizeBytes": 8499964,
+    "sha256": "ef1c63779c822031df68e68e7e57b1832570b947a4d212bbf931829360c3a1aa",
+    "releaseNotes": "Исправлены критические баги синхронизации Room/Firestore и смены аккаунтов, краш дублирующегося ключа в Избранном, виртуализация списков, парсинг ошибок OCR и адаптивное сжатие <1 МБ, x-goog-api-key и thought-фильтр Gemini 2.5, Network Security Config, правила R8 для Navigation 3 и опциональная release-подпись.",
     "mandatory": false
   },
   "windows": {
-    "versionName": "1.4.0",
-    "downloadUrl": "https://github.com/aga28307-cmyk/mauve/releases/download/v1.4.0/Mauve-Setup-1.4.0.exe",
-    "fileSizeBytes": 0,
-    "releaseNotes": "Живые рекомендации с обновлением, качество и озвучка по умолчанию, обновлённое боковое меню, 6 новых тем, 8 новых акцентов и выбор цвета фона.",
+    "versionName": "1.4.1",
+    "downloadUrl": "https://github.com/aga28307-cmyk/mauve/releases/download/v1.4.1/Mauve-Setup-1.4.1.exe",
+    "fileSizeBytes": 30060595,
+    "sha256": "a8f3e9c48ce9a5c8cbcb66dc381e238c7ae45981bcf0e895e2086d3d2bed0502",
+    "releaseNotes": "Исправлено самоубийство инсталлятора при обновлении (убран /T), добавлены SHA-256/размер/HTTPS проверки апдейтера, устранён Command Injection при открытии ссылок, исправлен паритет doubleValue в Firestore, добавлены восстановление WebView2, CSP, фикс CSS и адаптивный макет.",
     "mandatory": false
   }
 }

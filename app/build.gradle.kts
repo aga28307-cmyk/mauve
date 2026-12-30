@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -5,6 +7,13 @@ plugins {
     alias(libs.plugins.jetbrains.kotlin.plugin.serialization)
     alias(libs.plugins.google.gms.google.services)
     alias(libs.plugins.google.firebase.crashlytics)
+}
+
+val releaseKeystoreProps = Properties().apply {
+    val file = rootProject.file("keystore.properties")
+    if (file.isFile) {
+        file.inputStream().use { load(it) }
+    }
 }
 
 android {
@@ -17,15 +26,36 @@ android {
         applicationId = "com.example.kinopoisk"
         minSdk = 34
         targetSdk = 37
-        versionCode = 16
-        versionName = "1.4.0"
+        versionCode = 17
+        versionName = "1.4.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        create("release") {
+            val ksPath = releaseKeystoreProps.getProperty("storeFile")
+                ?: System.getenv("MAUVE_KEYSTORE_FILE")
+            if (!ksPath.isNullOrBlank()) {
+                storeFile = rootProject.file(ksPath)
+                storePassword = releaseKeystoreProps.getProperty("storePassword")
+                    ?: System.getenv("MAUVE_KEYSTORE_PASSWORD")
+                keyAlias = releaseKeystoreProps.getProperty("keyAlias")
+                    ?: System.getenv("MAUVE_KEY_ALIAS")
+                keyPassword = releaseKeystoreProps.getProperty("keyPassword")
+                    ?: System.getenv("MAUVE_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            signingConfig = signingConfigs.getByName("debug")
+            val releaseSigning = signingConfigs.getByName("release")
+            signingConfig = if (releaseSigning.storeFile != null) {
+                releaseSigning
+            } else {
+                signingConfigs.getByName("debug")
+            }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(

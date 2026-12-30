@@ -1,6 +1,6 @@
 {
   "name": "mauve-desktop",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "private": true,
   "type": "module",
   "description": "Mauve — Desktop Cinema App (Native iOS Inset Grouped + Tinted Dark)",

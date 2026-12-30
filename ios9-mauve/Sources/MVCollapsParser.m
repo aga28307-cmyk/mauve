@@ -1,6 +1,24 @@
 #import "MVCollapsParser.h"
 #import "MVLog.h"
 
+static BOOL MVCollapsBool(id obj) {
+    if ([obj isKindOfClass:[NSNumber class]]) return [(NSNumber *)obj boolValue];
+    if ([obj isKindOfClass:[NSString class]]) return [(NSString *)obj boolValue];
+    return NO;
+}
+
+static NSInteger MVCollapsInt(id obj) {
+    if ([obj isKindOfClass:[NSNumber class]]) return [(NSNumber *)obj integerValue];
+    if ([obj isKindOfClass:[NSString class]]) return [(NSString *)obj integerValue];
+    return 0;
+}
+
+static NSString *MVCollapsScalarStr(id obj) {
+    if ([obj isKindOfClass:[NSString class]]) return (NSString *)obj;
+    if ([obj isKindOfClass:[NSNumber class]]) return [(NSNumber *)obj stringValue];
+    return @"";
+}
+
 @implementation MVCollapsParser
 
 + (NSString *)extractBalancedFrom:(NSString *)str start:(NSUInteger)startIdx open:(unichar)openCh close:(unichar)closeCh {
@@ -135,7 +153,7 @@
                 for (id sObj in (NSArray *)parsed) {
                     if (![sObj isKindOfClass:[NSDictionary class]]) continue;
                     NSDictionary *sDict = (NSDictionary *)sObj;
-                    if ([sDict[@"blocked"] boolValue]) continue;
+                    if (MVCollapsBool(sDict[@"blocked"])) continue;
                     NSArray *rawEps = [sDict[@"episodes"] isKindOfClass:[NSArray class]] ? sDict[@"episodes"] : nil;
                     if (!rawEps) continue;
 
@@ -152,14 +170,15 @@
                         NSDictionary *audioDict = [epDict[@"audio"] isKindOfClass:[NSDictionary class]] ? epDict[@"audio"] : nil;
                         NSArray *namesArr = [audioDict[@"names"] isKindOfClass:[NSArray class]] ? audioDict[@"names"] : nil;
                         for (id n in namesArr) {
-                            [audioNames addObject:[n description]];
+                            NSString *nameStr = MVCollapsScalarStr(n);
+                            if (nameStr.length > 0) [audioNames addObject:nameStr];
                         }
 
                         MVEpisode *ep = [[MVEpisode alloc] init];
-                        id epNum = epDict[@"episode"];
-                        ep.episode = epNum ? [epNum description] : [NSString stringWithFormat:@"%lu", (unsigned long)(episodes.count + 1)];
+                        NSString *epNumStr = MVCollapsScalarStr(epDict[@"episode"]);
+                        ep.episode = epNumStr.length > 0 ? epNumStr : [NSString stringWithFormat:@"%lu", (unsigned long)(episodes.count + 1)];
                         ep.title = [epDict[@"title"] isKindOfClass:[NSString class]] ? epDict[@"title"] : @"";
-                        ep.duration = [epDict[@"duration"] integerValue];
+                        ep.duration = MVCollapsInt(epDict[@"duration"]);
                         ep.rawHls = rawHls;
                         ep.audioNames = audioNames;
                         [episodes addObject:ep];
@@ -174,7 +193,7 @@
                             return NSOrderedSame;
                         }];
                         MVSeason *season = [[MVSeason alloc] init];
-                        NSInteger sNum = [sDict[@"season"] integerValue];
+                        NSInteger sNum = MVCollapsInt(sDict[@"season"]);
                         season.season = sNum > 0 ? sNum : (NSInteger)(seasons.count + 1);
                         season.episodes = episodes;
                         [seasons addObject:season];
@@ -238,7 +257,8 @@
                             }
                         }
                         for (id n in names) {
-                            [audioNames addObject:[n description]];
+                            NSString *nameStr = MVCollapsScalarStr(n);
+                            if (nameStr.length > 0) [audioNames addObject:nameStr];
                         }
                     }
                 }

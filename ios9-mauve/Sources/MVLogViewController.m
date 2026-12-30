@@ -43,30 +43,42 @@
 }
 
 - (void)reloadLog {
-    NSString *txt = [MVLogger readLogText];
-    if (txt.length == 0) {
-        self.textView.text = [NSString stringWithFormat:@"Журнал пока пуст.\n\nФайл: %@", [MVLogger logFilePath]];
-    } else {
-        self.textView.text = txt;
-        if (txt.length > 1) {
-            [self.textView scrollRangeToVisible:NSMakeRange(txt.length - 1, 1)];
+    __weak typeof(self) weakSelf = self;
+    [MVLogger readLogTextWithCompletion:^(NSString *txt) {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        if (txt.length == 0) {
+            strongSelf.textView.text = [NSString stringWithFormat:@"Журнал пока пуст.\n\nФайл: %@", [MVLogger logFilePath]];
+        } else {
+            strongSelf.textView.text = txt;
+            if (txt.length > 1) {
+                [strongSelf.textView scrollRangeToVisible:NSMakeRange(txt.length - 1, 1)];
+            }
         }
-    }
+    }];
 }
 
 - (void)copyLogTapped {
-    NSString *txt = [MVLogger readLogText];
-    [UIPasteboard generalPasteboard].string = txt ?: @"";
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Скопировано"
-                                                                message:@"Журнал скопирован в буфер обмена."
-                                                         preferredStyle:UIAlertControllerStyleAlert];
-    [ac addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
-    [self presentViewController:ac animated:YES completion:nil];
+    __weak typeof(self) weakSelf = self;
+    [MVLogger readLogTextWithCompletion:^(NSString *txt) {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        [UIPasteboard generalPasteboard].string = txt ?: @"";
+        UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Скопировано"
+                                                                    message:@"Журнал скопирован в буфер обмена."
+                                                             preferredStyle:UIAlertControllerStyleAlert];
+        [ac addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+        [strongSelf presentViewController:ac animated:YES completion:nil];
+    }];
 }
 
 - (void)clearLogTapped {
-    [MVLogger clearLog];
-    [self reloadLog];
+    __weak typeof(self) weakSelf = self;
+    [MVLogger clearLogWithCompletion:^{
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        [strongSelf reloadLog];
+    }];
 }
 
 @end

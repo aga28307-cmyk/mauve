@@ -2,6 +2,18 @@
 #import "MVNetwork.h"
 #import "MVLog.h"
 
+static NSInteger MVSafeInteger(id obj) {
+    if ([obj isKindOfClass:[NSNumber class]]) return [(NSNumber *)obj integerValue];
+    if ([obj isKindOfClass:[NSString class]]) return [(NSString *)obj integerValue];
+    return 0;
+}
+
+static double MVSafeDouble(id obj) {
+    if ([obj isKindOfClass:[NSNumber class]]) return [(NSNumber *)obj doubleValue];
+    if ([obj isKindOfClass:[NSString class]]) return [(NSString *)obj doubleValue];
+    return 0.0;
+}
+
 static const NSTimeInterval kMVSearchCacheTTL = 5.0 * 60.0;
 
 @interface MVCatalogService ()
@@ -150,19 +162,20 @@ static const NSTimeInterval kMVSearchCacheTTL = 5.0 * 60.0;
     BOOL isSeries = ([typeName rangeOfString:@"Series" options:NSCaseInsensitiveSearch].location != NSNotFound) ||
                     [node[@"releaseYears"] isKindOfClass:[NSArray class]];
 
-    NSInteger year = [node[@"productionYear"] integerValue];
+    NSInteger year = MVSafeInteger(node[@"productionYear"]);
     if (year == 0 && [node[@"releaseYears"] isKindOfClass:[NSArray class]]) {
         NSArray *ry = node[@"releaseYears"];
         if (ry.count > 0 && [ry[0] isKindOfClass:[NSDictionary class]]) {
-            year = [ry[0][@"start"] integerValue];
+            year = MVSafeInteger(ry[0][@"start"]);
         }
     }
 
     double rating = 0.0;
     NSDictionary *rObj = [node[@"rating"] isKindOfClass:[NSDictionary class]] ? node[@"rating"] : nil;
     NSDictionary *kpR = [rObj[@"kinopoisk"] isKindOfClass:[NSDictionary class]] ? rObj[@"kinopoisk"] : nil;
-    if ([kpR[@"value"] respondsToSelector:@selector(doubleValue)]) {
-        rating = round([kpR[@"value"] doubleValue] * 10.0) / 10.0;
+    double rawRating = MVSafeDouble(kpR[@"value"]);
+    if (rawRating > 0.0) {
+        rating = round(rawRating * 10.0) / 10.0;
     }
 
     NSString *rawAvatar = @"";
@@ -307,9 +320,11 @@ static const NSTimeInterval kMVSearchCacheTTL = 5.0 * 60.0;
         @synchronized(self.searchCache) {
             self.searchCache[cacheKey] = @{ @"at": @([[NSDate date] timeIntervalSince1970]), @"items": @[] };
         }
-        dispatch_async(dispatch_get_main_queue(), ^{
-            completion(@[], lastErr);
-        });
+        if (completion) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                completion(@[], lastErr);
+            });
+        }
         return;
     }
 
@@ -319,9 +334,11 @@ static const NSTimeInterval kMVSearchCacheTTL = 5.0 * 60.0;
             @synchronized(self.searchCache) {
                 self.searchCache[cacheKey] = @{ @"at": @([[NSDate date] timeIntervalSince1970]), @"items": items };
             }
-            dispatch_async(dispatch_get_main_queue(), ^{
-                completion(items, nil);
-            });
+            if (completion) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    completion(items, nil);
+                });
+            }
             return;
         }
         [self searchWikidata:variant completion:^(NSArray<MVMovie *> *wdItems, NSError *wdErr) {
@@ -329,9 +346,11 @@ static const NSTimeInterval kMVSearchCacheTTL = 5.0 * 60.0;
                 @synchronized(self.searchCache) {
                     self.searchCache[cacheKey] = @{ @"at": @([[NSDate date] timeIntervalSince1970]), @"items": wdItems };
                 }
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    completion(wdItems, nil);
-                });
+                if (completion) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        completion(wdItems, nil);
+                    });
+                }
                 return;
             }
             [self runVariants:variants index:idx + 1 cacheKey:cacheKey lastErr:(kpErr ?: wdErr ?: lastErr) completion:completion];
@@ -342,9 +361,11 @@ static const NSTimeInterval kMVSearchCacheTTL = 5.0 * 60.0;
 - (void)search:(NSString *)query completion:(void (^)(NSArray<MVMovie *> *items, NSError *error))completion {
     NSString *trimmed = [(query ?: @"") stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (trimmed.length < 2) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            completion(@[], nil);
-        });
+        if (completion) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                completion(@[], nil);
+            });
+        }
         return;
     }
 
@@ -361,9 +382,11 @@ static const NSTimeInterval kMVSearchCacheTTL = 5.0 * 60.0;
         m.title = [NSString stringWithFormat:@"%@ #%@", isSeries ? @"Сериал" : @"Фильм", kpId];
         m.mediaType = isSeries ? @"SERIES" : @"FILM";
         m.posterUrl = [self normalizePosterURL:@"" kpId:kpId];
-        dispatch_async(dispatch_get_main_queue(), ^{
-            completion(@[m], nil);
-        });
+        if (completion) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                completion(@[m], nil);
+            });
+        }
         return;
     }
 
@@ -371,9 +394,11 @@ static const NSTimeInterval kMVSearchCacheTTL = 5.0 * 60.0;
     if ([trimmed rangeOfString:@"^\\d{3,9}$" options:NSRegularExpressionSearch].location != NSNotFound) {
         MVMovie *cur = [self findCuratedByKpId:trimmed];
         if (cur) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                completion(@[cur], nil);
-            });
+            if (completion) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    completion(@[cur], nil);
+                });
+            }
             return;
         }
         MVMovie *m = [[MVMovie alloc] init];
@@ -381,9 +406,11 @@ static const NSTimeInterval kMVSearchCacheTTL = 5.0 * 60.0;
         m.title = [NSString stringWithFormat:@"Фильм #%@", trimmed];
         m.mediaType = @"FILM";
         m.posterUrl = [self normalizePosterURL:@"" kpId:trimmed];
-        dispatch_async(dispatch_get_main_queue(), ^{
-            completion(@[m], nil);
-        });
+        if (completion) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                completion(@[m], nil);
+            });
+        }
         return;
     }
 
@@ -391,12 +418,14 @@ static const NSTimeInterval kMVSearchCacheTTL = 5.0 * 60.0;
     @synchronized(self.searchCache) {
         NSDictionary *entry = self.searchCache[cacheKey];
         if (entry) {
-            NSTimeInterval age = [[NSDate date] timeIntervalSince1970] - [entry[@"at"] doubleValue];
+            NSTimeInterval age = [[NSDate date] timeIntervalSince1970] - MVSafeDouble(entry[@"at"]);
             if (age < kMVSearchCacheTTL) {
                 NSArray<MVMovie *> *cached = entry[@"items"];
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    completion(cached, nil);
-                });
+                if (completion) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        completion(cached, nil);
+                    });
+                }
                 return;
             }
         }
@@ -410,9 +439,11 @@ static const NSTimeInterval kMVSearchCacheTTL = 5.0 * 60.0;
 
 - (void)tryWikiCandidates:(NSArray<NSString *> *)candidates index:(NSUInteger)idx kpId:(NSString *)kpId completion:(void (^)(NSString *))completion {
     if (idx >= candidates.count) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            completion(@"");
-        });
+        if (completion) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                completion(@"");
+            });
+        }
         return;
     }
     NSString *q = [candidates[idx] stringByReplacingOccurrencesOfString:@" " withString:@"_"];
@@ -433,9 +464,11 @@ static const NSTimeInterval kMVSearchCacheTTL = 5.0 * 60.0;
                     @synchronized(self.synopsisCache) {
                         self.synopsisCache[kpId] = ext;
                     }
-                    dispatch_async(dispatch_get_main_queue(), ^{
-                        completion(ext);
-                    });
+                    if (completion) {
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            completion(ext);
+                        });
+                    }
                     return;
                 }
             }
@@ -446,17 +479,21 @@ static const NSTimeInterval kMVSearchCacheTTL = 5.0 * 60.0;
 
 - (void)synopsisForMovie:(MVMovie *)movie completion:(void (^)(NSString *synopsis))completion {
     if (!movie || movie.kpId.length == 0 || movie.title.length == 0) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-            completion(@"");
-        });
+        if (completion) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                completion(@"");
+            });
+        }
         return;
     }
     @synchronized(self.synopsisCache) {
         NSString *cached = self.synopsisCache[movie.kpId];
         if (cached.length > 0) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                completion(cached);
-            });
+            if (completion) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    completion(cached);
+                });
+            }
             return;
         }
     }

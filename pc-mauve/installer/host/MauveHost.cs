@@ -577,7 +577,6 @@ namespace MauveDesktop
             if (WindowState == FormWindowState.Minimized)
             {
                 NativeMethods.ShowWindow(Handle, NativeMethods.SW_RESTORE);
-                WindowState = FormWindowState.Normal;
             }
             Show();
             Activate();
@@ -725,10 +724,27 @@ namespace MauveDesktop
             }
         }
 
+        private bool IsLocalAppOrigin(string rawUri)
+        {
+            if (string.IsNullOrEmpty(rawUri)) return false;
+            Uri parsed;
+            if (!Uri.TryCreate(rawUri, UriKind.Absolute, out parsed)) return false;
+            return (parsed.Scheme == "http" || parsed.Scheme == "https") &&
+                   (parsed.Host == "127.0.0.1" || parsed.Host == "localhost") &&
+                   parsed.Port == _backend.Port;
+        }
+
         private void OnWebMessageReceived(object sender, CoreWebView2WebMessageReceivedEventArgs e)
         {
             try
             {
+                // Reject WebMessages originating from embedded third-party player iframes
+                if (!IsLocalAppOrigin(e.Source))
+                {
+                    AppLogger.Info("Ignored WebMessage from non-local origin: " + e.Source);
+                    return;
+                }
+
                 string msg = e.TryGetWebMessageAsString();
                 if (string.IsNullOrEmpty(msg)) return;
 
@@ -825,11 +841,22 @@ namespace MauveDesktop
             }
         }
 
+        private int _renderCrashCount;
+        private DateTime _lastRenderCrashUtc = DateTime.MinValue;
+
         private static void OpenExternalUrl(string url)
         {
             try
             {
-                ProcessStartInfo psi = new ProcessStartInfo(url);
+                Uri parsed;
+                if (!Uri.TryCreate(url, UriKind.Absolute, out parsed)) return;
+                if (!string.Equals(parsed.Scheme, "https", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(parsed.Scheme, "http", StringComparison.OrdinalIgnoreCase))
+                {
+                    AppLogger.Info("Blocked non-HTTP external URI scheme: " + parsed.Scheme);
+                    return;
+                }
+                ProcessStartInfo psi = new ProcessStartInfo(parsed.AbsoluteUri);
                 psi.UseShellExecute = true;
                 Process.Start(psi);
             }
@@ -839,13 +866,45 @@ namespace MauveDesktop
             }
         }
 
-        private void OnProcessFailed(object sender, CoreWebView2ProcessFailedEventArgs e)
+        private async void OnProcessFailed(object sender, CoreWebView2ProcessFailedEventArgs e)
         {
             AppLogger.Error(string.Format("WebView2 ProcessFailed: Kind={0}, Reason={1}, ExitCode={2}",
                 e.ProcessFailedKind, e.Reason, e.ExitCode));
+
+            DateTime now = DateTime.UtcNow;
+            if ((now - _lastRenderCrashUtc).TotalSeconds > 60)
+            {
+                _renderCrashCount = 0;
+            }
+            _lastRenderCrashUtc = now;
+            _renderCrashCount++;
+
+            if (_renderCrashCount > 3)
+            {
+                AppLogger.Error("WebView2 exceeded recovery limit (3 crashes in 60s).");
+                return;
+            }
+
             if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited)
             {
-                if (_isFullscreen) SetFullscreen(false);
+                try
+                {
+                    if (_isFullscreen) SetFullscreen(false);
+                    if (_webView != null)
+                    {
+                        Controls.Remove(_webView);
+                        _webView.Dispose();
+                        _webView = null;
+                    }
+                    if (!_closing && !IsDisposed)
+                    {
+                        await InitializeWebViewAsync();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    AppLogger.Error("Failed to recreate WebView2 after BrowserProcessExited: " + ex.Message);
+                }
             }
             else if (e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited ||
                      e.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessUnresponsive)
@@ -1078,8 +1137,18 @@ namespace MauveDesktop
         [STAThread]
         private static void Main(string[] args)
         {
-            bool createdNew;
-            using (Mutex mutex = new Mutex(true, MutexName, out createdNew))
+            bool createdNew = false;
+            Mutex mutex = null;
+            try
+            {
+                mutex = new Mutex(true, MutexName, out createdNew);
+            }
+            catch (AbandonedMutexException)
+            {
+                createdNew = true;
+            }
+
+            using (mutex)
             {
                 if (!createdNew)
                 {

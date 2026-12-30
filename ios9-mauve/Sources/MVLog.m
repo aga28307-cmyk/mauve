@@ -23,6 +23,49 @@ static NSDateFormatter *MVLogDateFormatter(void) {
     return fmt;
 }
 
+static NSData *MVUtf8SafeTailData(NSData *existing, NSUInteger keepBytes) {
+    if (existing.length <= keepBytes) return existing;
+    const uint8_t *bytes = (const uint8_t *)existing.bytes;
+    NSUInteger len = existing.length;
+    NSUInteger start = len - keepBytes;
+
+    // Prefer aligning to the next newline boundary so log entries stay intact and UTF-8 safe.
+    NSUInteger nl = start;
+    while (nl < len && bytes[nl] != '\n') {
+        nl++;
+    }
+    if (nl + 1 < len) {
+        start = nl + 1;
+    } else {
+        // Fallback: skip any UTF-8 continuation bytes (10xxxxxx)
+        while (start < len && (bytes[start] & 0xC0) == 0x80) {
+            start++;
+        }
+    }
+    if (start >= len) return [NSData data];
+    return [existing subdataWithRange:NSMakeRange(start, len - start)];
+}
+
+static NSString *MVDecodeLogData(NSData *data) {
+    if (data.length == 0) return @"";
+    NSString *str = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    if (str) return str;
+
+    // Recover gracefully if an older log rotation left leading broken UTF-8 bytes.
+    const uint8_t *bytes = (const uint8_t *)data.bytes;
+    NSUInteger len = data.length;
+    NSUInteger offset = 0;
+    while (offset < len && offset < 16 && bytes[offset] != '\n') {
+        offset++;
+    }
+    if (offset + 1 < len && bytes[offset] == '\n') {
+        NSData *trimmed = [data subdataWithRange:NSMakeRange(offset + 1, len - offset - 1)];
+        str = [[NSString alloc] initWithData:trimmed encoding:NSUTF8StringEncoding];
+        if (str) return str;
+    }
+    return [[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding] ?: @"";
+}
+
 @implementation MVLogger
 
 + (NSString *)logDirectoryPath {
@@ -47,7 +90,7 @@ static NSDateFormatter *MVLogDateFormatter(void) {
             if (size >= kMVMaxLogBytes) {
                 NSData *existing = [NSData dataWithContentsOfFile:path];
                 if (existing.length > kMVKeepLogBytes) {
-                    NSData *tail = [existing subdataWithRange:NSMakeRange(existing.length - kMVKeepLogBytes, kMVKeepLogBytes)];
+                    NSData *tail = MVUtf8SafeTailData(existing, kMVKeepLogBytes);
                     [tail writeToFile:path atomically:YES];
                 } else {
                     [@"" writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
@@ -81,18 +124,40 @@ static NSDateFormatter *MVLogDateFormatter(void) {
     dispatch_sync(MVLogQueue(), ^{
         NSString *path = [self logFilePath];
         NSData *data = [NSData dataWithContentsOfFile:path];
-        if (data.length > 0) {
-            NSString *str = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
-            if (str) result = str;
-        }
+        result = MVDecodeLogData(data);
     });
     return result;
+}
+
++ (void)readLogTextWithCompletion:(void (^)(NSString *text))completion {
+    dispatch_async(MVLogQueue(), ^{
+        NSString *path = [self logFilePath];
+        NSData *data = [NSData dataWithContentsOfFile:path];
+        NSString *result = MVDecodeLogData(data);
+        if (completion) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                completion(result);
+            });
+        }
+    });
 }
 
 + (void)clearLog {
     dispatch_sync(MVLogQueue(), ^{
         NSString *path = [self logFilePath];
         [@"" writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    });
+}
+
++ (void)clearLogWithCompletion:(void (^)(void))completion {
+    dispatch_async(MVLogQueue(), ^{
+        NSString *path = [self logFilePath];
+        [@"" writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        if (completion) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                completion();
+            });
+        }
     });
 }
 

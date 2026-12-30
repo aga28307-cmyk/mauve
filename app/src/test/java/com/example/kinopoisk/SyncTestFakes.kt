@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -40,10 +41,21 @@ class InMemoryLocalUserStore : LocalUserStore {
         profiles.update { it + (profile.uid to profile) }
     }
 
-    override suspend fun markProfileSynced(uid: String, syncedAtMs: Long) {
+    override suspend fun markProfileSynced(uid: String, syncedAtMs: Long, expectedUpdatedAtMs: Long) {
         profiles.update { map ->
             val cur = map[uid] ?: return@update map
-            map + (uid to cur.copy(syncPending = false, lastSyncedAtEpochMs = syncedAtMs))
+            if (cur.updatedAtEpochMs <= expectedUpdatedAtMs) {
+                map + (uid to cur.copy(syncPending = false, lastSyncedAtEpochMs = syncedAtMs))
+            } else {
+                map
+            }
+        }
+    }
+
+    override suspend fun updateProfileLastSyncedAt(uid: String, syncedAtMs: Long) {
+        profiles.update { map ->
+            val cur = map[uid] ?: return@update map
+            map + (uid to cur.copy(lastSyncedAtEpochMs = syncedAtMs))
         }
     }
 
@@ -74,11 +86,15 @@ class InMemoryLocalUserStore : LocalUserStore {
         }
     }
 
-    override suspend fun markMovieRecordsSynced(ownerUid: String, kpIds: List<String>) {
-        val idSet = kpIds.toSet()
+    override suspend fun markMovieRecordsSynced(ownerUid: String, syncedTimestampsByKpId: Map<String, Long>) {
         movies.update { map ->
             map.mapValues { (key, value) ->
-                if (key.first == ownerUid && key.second in idSet) value.copy(syncPending = false) else value
+                val expected = syncedTimestampsByKpId[key.second]
+                if (key.first == ownerUid && expected != null && value.updatedAtEpochMs <= expected) {
+                    value.copy(syncPending = false)
+                } else {
+                    value
+                }
             }
         }
     }
@@ -110,11 +126,15 @@ class InMemoryLocalUserStore : LocalUserStore {
         }
     }
 
-    override suspend fun markWishlistRecordsSynced(ownerUid: String, itemIds: List<String>) {
-        val idSet = itemIds.toSet()
+    override suspend fun markWishlistRecordsSynced(ownerUid: String, syncedTimestampsByItemId: Map<String, Long>) {
         wishlist.update { map ->
             map.mapValues { (key, value) ->
-                if (key.first == ownerUid && key.second in idSet) value.copy(syncPending = false) else value
+                val expected = syncedTimestampsByItemId[key.second]
+                if (key.first == ownerUid && expected != null && value.updatedAtEpochMs <= expected) {
+                    value.copy(syncPending = false)
+                } else {
+                    value
+                }
             }
         }
     }
@@ -144,24 +164,29 @@ class InMemoryLocalUserStore : LocalUserStore {
         }
     }
 
-    override suspend fun markProgressSynced(ownerUid: String, kpIds: List<String>) {
-        val idSet = kpIds.toSet()
+    override suspend fun markProgressSynced(ownerUid: String, syncedTimestampsByKpId: Map<String, Long>) {
         progress.update { map ->
             map.mapValues { (key, value) ->
-                if (key.first == ownerUid && key.second in idSet) value.copy(syncPending = false) else value
+                val expected = syncedTimestampsByKpId[key.second]
+                if (key.first == ownerUid && expected != null && value.updatedAtEpochMs <= expected) {
+                    value.copy(syncPending = false)
+                } else {
+                    value
+                }
             }
         }
     }
 
     override fun observePendingSyncCount(ownerUid: String): Flow<Int> =
-        movies.map { m ->
+        combine(movies, wishlist, progress) { m, w, p ->
             val mc = m.values.count { it.ownerUid == ownerUid && it.syncPending }
-            val wc = wishlist.value.values.count { it.ownerUid == ownerUid && it.syncPending }
-            val pc = progress.value.values.count { it.ownerUid == ownerUid && it.syncPending }
+            val wc = w.values.count { it.ownerUid == ownerUid && it.syncPending }
+            val pc = p.values.count { it.ownerUid == ownerUid && it.syncPending }
             mc + wc + pc
         }
 
     override suspend fun clearOwnerData(ownerUid: String) {
+        profiles.update { it - ownerUid }
         movies.update { it.filterKeys { k -> k.first != ownerUid } }
         wishlist.update { it.filterKeys { k -> k.first != ownerUid } }
         progress.update { it.filterKeys { k -> k.first != ownerUid } }

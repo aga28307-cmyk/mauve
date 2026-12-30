@@ -34,11 +34,17 @@ static const NSUInteger kMVMaxMetaItems = 120;
     [ud synchronize];
 }
 
+static double MVStoreDouble(id obj) {
+    if ([obj isKindOfClass:[NSNumber class]]) return [(NSNumber *)obj doubleValue];
+    if ([obj isKindOfClass:[NSString class]]) return [(NSString *)obj doubleValue];
+    return 0.0;
+}
+
 - (NSMutableDictionary *)trimDict:(NSMutableDictionary *)dict maxItems:(NSUInteger)maxItems {
     if (dict.count <= maxItems) return dict;
     NSArray *sortedKeys = [dict keysSortedByValueUsingComparator:^NSComparisonResult(id obj1, id obj2) {
-        double a = [obj1 isKindOfClass:[NSDictionary class]] ? [obj1[@"at"] doubleValue] : 0;
-        double b = [obj2 isKindOfClass:[NSDictionary class]] ? [obj2[@"at"] doubleValue] : 0;
+        double a = [obj1 isKindOfClass:[NSDictionary class]] ? MVStoreDouble(obj1[@"at"]) : 0.0;
+        double b = [obj2 isKindOfClass:[NSDictionary class]] ? MVStoreDouble(obj2[@"at"]) : 0.0;
         if (a > b) return NSOrderedAscending;
         if (a < b) return NSOrderedDescending;
         return NSOrderedSame;

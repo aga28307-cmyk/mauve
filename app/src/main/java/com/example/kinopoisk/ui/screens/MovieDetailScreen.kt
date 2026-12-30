@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -113,9 +114,11 @@ fun MovieDetailScreen(
 ) {
     val colors = CinemaTheme.colors
     val context = LocalContext.current
+    val scrollState = rememberScrollState()
     var synopsisExpanded by remember(movie.kpId) { mutableStateOf(false) }
 
     LaunchedEffect(movie.kpId) {
+        scrollState.scrollTo(0)
         onLoadDetails()
     }
 
@@ -154,7 +157,7 @@ fun MovieDetailScreen(
             modifier = Modifier
                 .widthIn(max = 960.dp)
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
+                .verticalScroll(scrollState)
                 .navigationBarsPadding()
                 .padding(bottom = 28.dp)
         ) {
@@ -537,11 +540,11 @@ fun MovieDetailScreen(
                             contentPadding = PaddingValues(horizontal = horizontalPad),
                             horizontalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            items(
+                            itemsIndexed(
                                 items = movie.cast,
-                                key = { "${movie.kpId}_cast_${it.name}" },
-                                contentType = { "cast_avatar" }
-                            ) { member ->
+                                key = { index, member -> "${movie.kpId}_cast_${index}_${member.name}" },
+                                contentType = { _, _ -> "cast_avatar" }
+                            ) { _, member ->
                                 CastMemberAvatarItem(member = member)
                             }
                         }

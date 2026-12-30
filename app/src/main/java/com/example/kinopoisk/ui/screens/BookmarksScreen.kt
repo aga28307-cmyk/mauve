@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddTask
@@ -54,7 +55,6 @@ import com.example.kinopoisk.ui.components.MauveSwipeTones
 import com.example.kinopoisk.ui.components.MauveTelegramSwipeRow
 import com.example.kinopoisk.ui.components.MoviePosterArtwork
 import com.example.kinopoisk.ui.components.MoviePosterCard
-import com.example.kinopoisk.ui.components.TelegramGroupedSection
 import com.example.kinopoisk.ui.components.TelegramSwipeAction
 import com.example.kinopoisk.ui.components.TelegramSwipeGroupState
 import com.example.kinopoisk.ui.components.rememberTelegramSwipeGroupState
@@ -175,7 +175,7 @@ fun BookmarksScreen(
                 }
             }
 
-            item(key = "bm_title", contentType = "bm_title") {
+            item(key = "bm_saved_header", contentType = "bm_saved_header") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -217,31 +217,36 @@ fun BookmarksScreen(
                     }
                 }
             } else if (viewMode == 0) {
-                item(key = "bm_list", contentType = "bm_list") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TelegramGroupedSection {
-                            uiState.favoriteMovies.forEachIndexed { index, movie ->
-                                BookmarkSwipeRow(
-                                    movie = movie,
-                                    isInWishlist = movie.kpId in wishlistIds,
-                                    isWatched = movie.kpId in watchedIds,
-                                    swipeGroupState = swipeGroupState,
-                                    onPlay = { onPlayMovie(movie) },
-                                    onToggleWishlist = { onToggleWishlist(movie) },
-                                    onMarkAsWatched = { onMarkAsWatched(movie) },
-                                    onRemoveFavorite = { onToggleFavorite(movie) },
-                                    showDivider = index < uiState.favoriteMovies.lastIndex
-                                )
-                            }
-                        }
-
-                        Text(
-                            text = "Свайп вправо — в желания · свайп влево — действия",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.textMuted,
-                            modifier = Modifier.padding(horizontal = 6.dp)
+                itemsIndexed(
+                    items = uiState.favoriteMovies,
+                    key = { _, movie -> "bm_swipe_${movie.kpId}" },
+                    contentType = { _, _ -> "bm_swipe_row" }
+                ) { _, movie ->
+                    LiquidGlassCard(
+                        shape = RoundedCornerShape(MauveTokens.RadiusCard),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        BookmarkSwipeRow(
+                            movie = movie,
+                            isInWishlist = movie.kpId in wishlistIds,
+                            isWatched = movie.kpId in watchedIds,
+                            swipeGroupState = swipeGroupState,
+                            onPlay = { onPlayMovie(movie) },
+                            onToggleWishlist = { onToggleWishlist(movie) },
+                            onMarkAsWatched = { onMarkAsWatched(movie) },
+                            onRemoveFavorite = { onToggleFavorite(movie) },
+                            showDivider = false
                         )
                     }
+                }
+
+                item(key = "bm_swipe_hint", contentType = "bm_swipe_hint") {
+                    Text(
+                        text = "Свайп вправо — в желания · свайп влево — действия",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.textMuted,
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    )
                 }
             } else {
                 items(
