@@ -44,6 +44,7 @@ import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -96,6 +97,7 @@ fun CatalogScreen(
     onOpenAppearanceSettings: () -> Unit,
     onOpenAiAdvisor: () -> Unit,
     onSelectRecommendationBasis: (RecommendationBasis) -> Unit,
+    onRefreshRecommendations: () -> Unit = {},
     onSearchQueryChange: (String) -> Unit,
     onSelectFilter: (CatalogFilter) -> Unit,
     onPlayMovie: (CatalogMovie) -> Unit,
@@ -280,13 +282,15 @@ fun CatalogScreen(
                 }
             }
 
-            // Personalized Recommendations Section
-            if (!isSearching && recommendations.isNotEmpty()) {
+            // Live Personalized Recommendations Section (shown only when user has real signals)
+            if (!isSearching && (recommendations.isNotEmpty() || uiState.hasAnyRecommendationSignals)) {
                 item(key = "catalog_recs", contentType = "recs_strip") {
                     PersonalizedRecommendationsSection(
                         basis = uiState.recommendationBasis,
                         recommendations = recommendations,
+                        isRefreshing = uiState.isLoadingLiveRecommendations,
                         onSelectBasis = onSelectRecommendationBasis,
+                        onRefresh = onRefreshRecommendations,
                         onPlayMovie = onPlayMovie
                     )
                 }
@@ -884,23 +888,55 @@ private fun ContinueWatchingCard(
 private fun PersonalizedRecommendationsSection(
     basis: RecommendationBasis,
     recommendations: List<RecommendedMovie>,
+    isRefreshing: Boolean,
     onSelectBasis: (RecommendationBasis) -> Unit,
+    onRefresh: () -> Unit,
     onPlayMovie: (CatalogMovie) -> Unit
 ) {
     val colors = CinemaTheme.colors
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = "Для вас",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = colors.textPrimary
-                )
-                Text(
-                    text = basis.title,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.textSecondary
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Для вас",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = colors.textPrimary
+                        )
+                        if (isRefreshing) {
+                            CircularProgressIndicator(
+                                color = colors.accent,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = if (isRefreshing) "Обновляем живую подборку…" else "${basis.title} · Живой подбор",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.textSecondary
+                    )
+                }
+
+                LiquidGlassIconButton(
+                    icon = Icons.Rounded.Refresh,
+                    contentDescription = "Обновить рекомендации",
+                    onClick = onRefresh,
+                    size = 34.dp,
+                    iconSize = 17.dp,
+                    tint = colors.accent
                 )
             }
 
@@ -937,16 +973,31 @@ private fun PersonalizedRecommendationsSection(
             }
         }
 
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            items(
-                items = recommendations,
-                key = { "rec_for_you_${it.movie.kpId}" },
-                contentType = { "rec_card" }
-            ) { rec ->
-                RecommendedMovieCard(
-                    rec = rec,
-                    onClick = { onPlayMovie(rec.movie) }
+        if (recommendations.isEmpty()) {
+            LiquidGlassCard(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = if (basis == RecommendationBasis.LIKED) {
+                        "Поставьте лайк или добавьте фильм в избранное — здесь сразу появится живая подборка."
+                    } else {
+                        "Отметьте просмотренный фильм — здесь сразу появится живая подборка."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.textSecondary,
+                    modifier = Modifier.padding(14.dp)
                 )
+            }
+        } else {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                items(
+                    items = recommendations,
+                    key = { "rec_for_you_${it.movie.kpId}" },
+                    contentType = { "rec_card" }
+                ) { rec ->
+                    RecommendedMovieCard(
+                        rec = rec,
+                        onClick = { onPlayMovie(rec.movie) }
+                    )
+                }
             }
         }
     }

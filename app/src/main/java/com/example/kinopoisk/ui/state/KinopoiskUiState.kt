@@ -19,6 +19,7 @@ import com.example.kinopoisk.data.sync.CloudSyncState
 import com.example.kinopoisk.data.update.AppUpdateState
 import com.example.kinopoisk.domain.RecommendationEngine
 import com.example.kinopoisk.ui.theme.AppAccentColor
+import com.example.kinopoisk.ui.theme.AppBackgroundTint
 import com.example.kinopoisk.ui.theme.AppThemePreset
 
 @Immutable
@@ -36,20 +37,26 @@ data class KinopoiskUiState(
     // In-App Update System State
     val appUpdate: AppUpdateState = AppUpdateState(),
 
-    // Appearance: Mauve Native iOS Inset Grouped + Tinted Dark Theme + Winter Edition
+    // Appearance: Mauve Native iOS Inset Grouped + Classic & New Editions + Custom Background
     val themePreset: AppThemePreset = AppThemePreset.MAUVE,
     val accentColor: AppAccentColor = AppAccentColor.MAUVE,
+    val backgroundTint: AppBackgroundTint = AppBackgroundTint.THEME_DEFAULT,
     val isWinterModeEnabled: Boolean = true,
     val isAppearanceSheetOpen: Boolean = false,
+    val isAppSettingsSheetOpen: Boolean = false,
 
     // Movie Detail Screen live enrichment (cast portraits + synopsis)
     val enrichedMovieDetails: Map<String, CatalogMovie> = emptyMap(),
     val loadingDetailMovieIds: Set<String> = emptySet(),
 
-    // First-Launch Onboarding & Personalization State
+    // First-Launch Onboarding & Live Personalization State
     val showOnboarding: Boolean = false,
     val recommendationBasis: RecommendationBasis = RecommendationBasis.WATCHED,
     val likedMovies: List<CatalogMovie> = emptyList(),
+    val liveRecommendationCandidates: List<CatalogMovie> = emptyList(),
+    val liveRecommendationReasons: Map<String, String> = emptyMap(),
+    val isLoadingLiveRecommendations: Boolean = false,
+    val recommendationRefreshSeed: Int = 0,
 
     // AI Movie Advisor (LLM / Semantic) State
     val isAiAdvisorOpen: Boolean = false,
@@ -110,6 +117,12 @@ data class KinopoiskUiState(
                 }
         }
 
+    val hasAnyRecommendationSignals: Boolean
+        get() = watchedItems.isNotEmpty() ||
+            likedMovies.isNotEmpty() ||
+            favoriteMovies.isNotEmpty() ||
+            userRatings.any { it.value >= 8 }
+
     val personalizedRecommendations: List<RecommendedMovie>
         get() = RecommendationEngine.generateRecommendations(
             basis = recommendationBasis,
@@ -118,7 +131,10 @@ data class KinopoiskUiState(
             likedMovies = likedMovies,
             favoriteMovies = favoriteMovies,
             userRatings = userRatings,
-            limit = 8
+            limit = 10,
+            liveCandidates = liveRecommendationCandidates,
+            liveReasonHints = liveRecommendationReasons,
+            refreshSeed = recommendationRefreshSeed
         )
 }
 

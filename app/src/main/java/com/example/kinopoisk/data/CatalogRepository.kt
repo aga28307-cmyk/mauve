@@ -24,6 +24,12 @@ class CatalogRepository(
     )
 
     private val detailCache = java.util.concurrent.ConcurrentHashMap<String, CatalogMovie>()
+    private val liveRecCache = java.util.concurrent.ConcurrentHashMap<String, LiveRecommendationsPayload>()
+
+    data class LiveRecommendationsPayload(
+        val candidates: List<CatalogMovie>,
+        val reasonHints: Map<String, String>
+    )
 
     fun getAllCuratedMovies(): List<CatalogMovie> = CuratedKinopoiskCatalog.map(::withCuratedCast)
 
@@ -256,6 +262,235 @@ class CatalogRepository(
 
         // Automatic fallback to Wikidata P2603 (Kinopoisk Film ID)
         queryWikidataKinopoiskFallback(trimmed)
+    }
+
+    /**
+     * Fetches live, real-world recommendation candidates from Wikidata (same director,
+     * franchise/series, or shared lead cast + genre via P2603 Kinopoisk ID) and Kinopoisk
+     * Suggest V2 taste expansion, so recommendations evolve dynamically with what the user watches/likes.
+     */
+    suspend fun fetchLiveRecommendationCandidates(
+        seeds: List<CatalogMovie>,
+        excludeIds: Set<String>,
+        refreshSalt: Int = 0
+    ): LiveRecommendationsPayload = withContext(Dispatchers.IO) {
+        if (seeds.isEmpty()) {
+            return@withContext LiveRecommendationsPayload(emptyList(), emptyMap())
+        }
+
+        val rotatedSeeds = if (refreshSalt > 0 && seeds.size > 1) {
+            val offset = refreshSalt % seeds.size
+            seeds.drop(offset) + seeds.take(offset)
+        } else {
+            seeds
+        }
+
+        val anchorSeeds = rotatedSeeds.take(3)
+        val cacheKey = "${anchorSeeds.joinToString(",") { it.kpId }}|$refreshSalt"
+        liveRecCache[cacheKey]?.let { cached ->
+            val filtered = cached.candidates.filter { it.kpId !in excludeIds }
+            if (filtered.isNotEmpty()) {
+                return@withContext LiveRecommendationsPayload(filtered, cached.reasonHints)
+            }
+        }
+
+        val candidatesById = LinkedHashMap<String, CatalogMovie>()
+        val reasonHints = LinkedHashMap<String, String>()
+
+        // Pass 1: Live Wikidata semantic graph (same director / franchise / lead cast + genre)
+        anchorSeeds.take(2).forEach { anchor ->
+            val wikidataMatches = queryWikidataSimilarByKpId(anchor)
+            wikidataMatches.forEach { (movie, reason) ->
+                if (movie.kpId !in excludeIds && movie.kpId != anchor.kpId) {
+                    candidatesById.putIfAbsent(movie.kpId, movie)
+                    reasonHints.putIfAbsent(movie.kpId, reason)
+                }
+            }
+        }
+
+        // Pass 2: Live Kinopoisk Suggest V2 taste expansion for top user genres & media types
+        val genericGenres = setOf("фильм", "сериал", "кино")
+        val topGenres = seeds
+            .flatMap { it.genres }
+            .map { it.trim() }
+            .filter { it.isNotBlank() && it.lowercase() !in genericGenres }
+            .groupingBy { it }
+            .eachCount()
+            .entries
+            .sortedByDescending { it.value }
+            .map { it.key }
+
+        val tasteQueries = buildLiveTasteQueries(
+            topGenres = topGenres,
+            anchors = anchorSeeds,
+            refreshSalt = refreshSalt
+        )
+
+        for ((query, hintReason) in tasteQueries.take(3)) {
+            val results = queryKinopoiskSuggestV2(query)
+            results.forEach { movie ->
+                if (movie.kpId !in excludeIds && candidatesById.size < 24) {
+                    val enrichedGenres = if (movie.genres.size <= 1 && topGenres.isNotEmpty()) {
+                        (movie.genres + topGenres.take(2)).distinct()
+                    } else {
+                        movie.genres
+                    }
+                    candidatesById.putIfAbsent(movie.kpId, movie.copy(genres = enrichedGenres))
+                    if (hintReason.isNotBlank()) {
+                        reasonHints.putIfAbsent(movie.kpId, hintReason)
+                    }
+                }
+            }
+        }
+
+        val payload = LiveRecommendationsPayload(
+            candidates = candidatesById.values.toList(),
+            reasonHints = reasonHints
+        )
+        if (payload.candidates.isNotEmpty()) {
+            if (liveRecCache.size > 40) liveRecCache.clear()
+            liveRecCache[cacheKey] = payload
+        }
+        payload
+    }
+
+    private fun queryWikidataSimilarByKpId(anchor: CatalogMovie): List<Pair<CatalogMovie, String>> {
+        val kpId = anchor.kpId
+        if (!kpId.all(Char::isDigit)) return emptyList()
+        return runCatching {
+            val sparql = """
+                SELECT DISTINCT ?otherKp ?otherLabel ?relType ?year ?genreLabel WHERE {
+                  ?src wdt:P2603 "$kpId" .
+                  {
+                    ?src wdt:P57 ?dir .
+                    ?other wdt:P57 ?dir .
+                    BIND("director" AS ?relType)
+                  } UNION {
+                    ?src wdt:P179 ?series .
+                    ?other wdt:P179 ?series .
+                    BIND("franchise" AS ?relType)
+                  } UNION {
+                    ?src wdt:P161 ?actor .
+                    ?src wdt:P136 ?g .
+                    ?other wdt:P161 ?actor .
+                    ?other wdt:P136 ?g .
+                    BIND("cast" AS ?relType)
+                  }
+                  FILTER(?other != ?src)
+                  ?other wdt:P2603 ?otherKp .
+                  OPTIONAL { ?other wdt:P577 ?pubDate . BIND(YEAR(?pubDate) AS ?year) }
+                  OPTIONAL { ?other wdt:P136 ?genre . }
+                  SERVICE wikibase:label { bd:serviceParam wikibase:language "ru,en" . }
+                }
+                LIMIT 16
+            """.trimIndent()
+
+            val encoded = URLEncoder.encode(sparql, StandardCharsets.UTF_8.name())
+            val req = Request.Builder()
+                .url("https://query.wikidata.org/sparql?format=json&query=$encoded")
+                .header("User-Agent", "MauveCinema/1.4 (Android)")
+                .header("Accept", "application/sparql-results+json")
+                .build()
+
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return emptyList()
+                val root = anyMapAdapter.fromJson(resp.body.string()) ?: return emptyList()
+                val resultsObj = root["results"] as? Map<*, *> ?: return emptyList()
+                val bindings = resultsObj["bindings"] as? List<*> ?: return emptyList()
+
+                val seen = mutableSetOf<String>()
+                val out = mutableListOf<Pair<CatalogMovie, String>>()
+                for (entry in bindings) {
+                    val map = entry as? Map<*, *> ?: continue
+                    val otherKp = ((map["otherKp"] as? Map<*, *>)?.get("value") as? String)?.trim()
+                        ?.takeIf { it.isNotBlank() && it.all(Char::isDigit) && it != kpId }
+                        ?: continue
+                    if (!seen.add(otherKp)) continue
+
+                    val label = ((map["otherLabel"] as? Map<*, *>)?.get("value") as? String)?.trim()
+                        ?: continue
+                    if (label.isBlank() || (label.startsWith("Q") && label.drop(1).all(Char::isDigit))) continue
+
+                    val relType = ((map["relType"] as? Map<*, *>)?.get("value") as? String).orEmpty()
+                    val year = ((map["year"] as? Map<*, *>)?.get("value") as? String)?.toIntOrNull() ?: 0
+                    val genreLabel = ((map["genreLabel"] as? Map<*, *>)?.get("value") as? String)
+                        ?.trim()
+                        ?.replaceFirstChar { it.uppercase() }
+                        ?.takeIf { it.isNotBlank() && !(it.startsWith("Q") && it.drop(1).all(Char::isDigit)) }
+
+                    val existingCurated = findById(otherKp)
+                    val movie = existingCurated ?: CatalogMovie(
+                        kpId = otherKp,
+                        title = label,
+                        year = year,
+                        ratingKp = 0.0,
+                        mediaType = anchor.mediaType,
+                        genres = buildList {
+                            if (genreLabel != null) add(genreLabel)
+                            addAll(anchor.genres.filterNot { it.equals("Фильм", true) || it.equals("Сериал", true) }.take(2))
+                        }.distinct().ifEmpty { listOf(anchor.mediaTypeLabel) },
+                        posterUrl = CatalogMovie.defaultPosterUrl(otherKp),
+                        synopsis = "Подобрано на основе «${anchor.title}»."
+                    )
+
+                    val reason = when (relType) {
+                        "director" -> "Тот же режиссёр, что в «${anchor.title}»"
+                        "franchise" -> "Из одной серии с «${anchor.title}»"
+                        else -> if (genreLabel != null) {
+                            "Общие актёры с «${anchor.title}» • $genreLabel"
+                        } else {
+                            "Похоже на «${anchor.title}»"
+                        }
+                    }
+                    out.add(movie to reason)
+                }
+                out
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun buildLiveTasteQueries(
+        topGenres: List<String>,
+        anchors: List<CatalogMovie>,
+        refreshSalt: Int
+    ): List<Pair<String, String>> {
+        val genrePools = mapOf(
+            "фантастика" to listOf("Прибытие", "Бегущий по лезвию", "Марсианин", "Матрица", "Из машины", "Грань будущего", "Солярис", "Пятый элемент"),
+            "триллер" to listOf("Семь", "Пленницы", "Исчезнувшая", "Зодиак", "Престиж", "Помни", "Старикам тут не место", "Стрингер"),
+            "драма" to listOf("Побег из Шоушенка", "Зеленая миля", "Одержимость", "Форрест Гамп", "Красота по-американски", "Список Шиндлера", "Ла-Ла Ленд"),
+            "криминал" to listOf("Криминальное чтиво", "Отступники", "Славные парни", "Большой куш", "Карты деньги два ствола", "Крёстный отец", "Волк с Уолл-стрит"),
+            "комедия" to listOf("Отель Гранд Будапешт", "Мальчишник в Вегасе", "Джентльмены", "Мачо и ботан", "Суперперцы", "Типа крутые легавые"),
+            "аниме" to listOf("Унесённые призраками", "Твоё имя", "Тетрадь смерти", "Стальной алхимик", "Ванпанчмен", "Ковбой Бибоп", "Магическая битва"),
+            "боевик" to listOf("Джон Уик", "Безумный Макс", "Тёмный рыцарь", "Гладиатор", "Миссия невыполнима", "Казино Рояль", "Рейд"),
+            "детектив" to listOf("Достать ножи", "Шерлок", "Настоящий детектив", "Остров проклятых", "Секреты Лос-Анджелеса", "Невидимый гость"),
+            "приключения" to listOf("Властелин колец", "Пираты Карибского моря", "Индиана Джонс", "Аватар", "Хоббит", "Дюна"),
+            "ужасы" to listOf("Сияние", "Прочь", "Реинкарнация", "Заклятие", "Тихое место", "Солнцестояние")
+        )
+
+        val out = mutableListOf<Pair<String, String>>()
+        val primaryAnchor = anchors.firstOrNull()
+
+        topGenres.take(2).forEachIndexed { idx, genre ->
+            val pool = genrePools[genre.lowercase()]
+            if (!pool.isNullOrEmpty()) {
+                val pickIndex = (refreshSalt + idx * 3) % pool.size
+                val query = pool[pickIndex]
+                val reason = if (primaryAnchor != null) {
+                    "Живой подбор по жанру $genre • после «${primaryAnchor.title}»"
+                } else {
+                    "Живой подбор в жанре $genre"
+                }
+                out.add(query to reason)
+            }
+        }
+
+        if (out.isEmpty() && primaryAnchor != null) {
+            val baseWord = primaryAnchor.title.split(" ").firstOrNull { it.length >= 4 }
+            if (!baseWord.isNullOrBlank()) {
+                out.add(baseWord to "Похоже на «${primaryAnchor.title}»")
+            }
+        }
+        return out
     }
 
     /**

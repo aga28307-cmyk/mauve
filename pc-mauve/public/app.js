@@ -19,21 +19,75 @@
   ];
 
   const THEMES = [
-    { id: "mauve", title: "Mauve", subtitle: "Пыльная роза" },
-    { id: "obsidian", title: "Обсидиан", subtitle: "Тёмный графит" },
-    { id: "slate", title: "Ночной шифер", subtitle: "Глубокий синий" },
-    { id: "amoled", title: "AMOLED", subtitle: "Чистый чёрный" },
-    { id: "light", title: "Светлая", subtitle: "Светлый iOS" }
+    // Classic themes (preserved untouched)
+    { id: "mauve", title: "Mauve", subtitle: "Пыльная роза", isLight: false, canvas: "#0B070A", surface: "#1E161B", dot: "#C9A6B6", isNew: false },
+    { id: "obsidian", title: "Обсидиан", subtitle: "Тёмный графит", isLight: false, canvas: "#0A0A0D", surface: "#18181E", dot: "#D6D3D8", isNew: false },
+    { id: "slate", title: "Ночной шифер", subtitle: "Глубокий синий", isLight: false, canvas: "#0E141C", surface: "#17202A", dot: "#9BB6D4", isNew: false },
+    { id: "amoled", title: "AMOLED", subtitle: "Чистый чёрный", isLight: false, canvas: "#000000", surface: "#141013", dot: "#C9A6B6", isNew: false },
+    { id: "light", title: "Светлая", subtitle: "Светлый iOS", isLight: true, canvas: "#F4F1F3", surface: "#FFFFFF", dot: "#845B6E", isNew: false },
+    // New curated editions
+    { id: "forest", title: "Хвойная ночь", subtitle: "Глубокий изумруд", isLight: false, canvas: "#070E0B", surface: "#13221C", dot: "#8CD1BC", isNew: true },
+    { id: "velvet", title: "Бархатная слива", subtitle: "Вино и графит", isLight: false, canvas: "#11070C", surface: "#23121B", dot: "#E07A8E", isNew: true },
+    { id: "espresso", title: "Эспрессо", subtitle: "Тёплый шоколад", isLight: false, canvas: "#0E0A08", surface: "#1F1713", dot: "#E5C185", isNew: true },
+    { id: "frost", title: "Северный лёд", subtitle: "Полярный сапфир", isLight: false, canvas: "#091017", surface: "#14212E", dot: "#8EC8F6", isNew: true },
+    { id: "paper", title: "Тёплая бумага", subtitle: "Кремовый светлый", isLight: true, canvas: "#F5EFE6", surface: "#FFFCF7", dot: "#9A722B", isNew: true },
+    { id: "rosequartz", title: "Розовый кварц", subtitle: "Нежный светлый", isLight: true, canvas: "#F8EFF3", surface: "#FFFFFF", dot: "#B6554F", isNew: true }
   ];
 
   const ACCENTS = [
-    { id: "mauve", title: "Mauve", dark: "#C9A6B6", light: "#845B6E", onDark: "#140E12" },
-    { id: "silver", title: "Графит", dark: "#D6D3D8", light: "#28252C", onDark: "#121114" },
-    { id: "slate", title: "Индиго", dark: "#9BB6D4", light: "#3E658C", onDark: "#0F161E" },
-    { id: "sage", title: "Шалфей", dark: "#A7C1B2", light: "#476F5B", onDark: "#0E1712" },
-    { id: "sand", title: "Песок", dark: "#D4BEA0", light: "#836847", onDark: "#19140D" },
-    { id: "burgundy", title: "Бордо", dark: "#C88B9A", light: "#874455", onDark: "#180D10" }
+    // Classic accents (preserved untouched)
+    { id: "mauve", title: "Mauve", dark: "#C9A6B6", light: "#845B6E", onDark: "#140E12", isNew: false },
+    { id: "silver", title: "Графит", dark: "#D6D3D8", light: "#28252C", onDark: "#121114", isNew: false },
+    { id: "slate", title: "Индиго", dark: "#9BB6D4", light: "#3E658C", onDark: "#0F161E", isNew: false },
+    { id: "sage", title: "Шалфей", dark: "#A7C1B2", light: "#476F5B", onDark: "#0E1712", isNew: false },
+    { id: "sand", title: "Песок", dark: "#D4BEA0", light: "#836847", onDark: "#19140D", isNew: false },
+    { id: "burgundy", title: "Бордо", dark: "#C88B9A", light: "#874455", onDark: "#180D10", isNew: false },
+    // New accent palette
+    { id: "lavender", title: "Лаванда", dark: "#BCA7E8", light: "#654EA3", onDark: "#151022", isNew: true },
+    { id: "coral", title: "Коралл", dark: "#E89B96", light: "#B6554F", onDark: "#1D0E0D", isNew: true },
+    { id: "jade", title: "Нефрит", dark: "#8CD1BC", light: "#2B7A64", onDark: "#0A1A15", isNew: true },
+    { id: "amber", title: "Янтарь", dark: "#E5C185", light: "#9A722B", onDark: "#1C1408", isNew: true },
+    { id: "sky", title: "Лазурь", dark: "#8EC8F6", light: "#286FA8", onDark: "#0A1722", isNew: true },
+    { id: "crimson", title: "Рубин", dark: "#E07A8E", light: "#9E3048", onDark: "#1E0B0F", isNew: true },
+    { id: "peach", title: "Персик", dark: "#F0B79E", light: "#A85E3E", onDark: "#1F120C", isNew: true },
+    { id: "ice", title: "Лёд", dark: "#9CE0E8", light: "#2A7A85", onDark: "#09191B", isNew: true }
   ];
+
+  const BACKGROUNDS = [
+    { id: "default", title: "По теме", isLight: null, canvas: "", top: "" },
+    { id: "pitch", title: "Угольный", isLight: false, canvas: "#000000", top: "#161318" },
+    { id: "plum", title: "Слива", isLight: false, canvas: "#0E060C", top: "#3B1E32" },
+    { id: "ocean", title: "Океан", isLight: false, canvas: "#060D16", top: "#17324D" },
+    { id: "pine", title: "Хвоя", isLight: false, canvas: "#060F0B", top: "#163628" },
+    { id: "cocoa", title: "Какао", isLight: false, canvas: "#120B08", top: "#382319" },
+    { id: "violet", title: "Фиолет", isLight: false, canvas: "#0B0816", top: "#291D47" },
+    { id: "graphite", title: "Асфальт", isLight: false, canvas: "#111317", top: "#282D36" },
+    { id: "crimson", title: "Винный", isLight: false, canvas: "#14060A", top: "#421723" },
+    { id: "cream", title: "Сливочный", isLight: true, canvas: "#F6F0E8", top: "#E6D9C7" },
+    { id: "ice", title: "Ледяной", isLight: true, canvas: "#EEF3F8", top: "#D8E5F2" }
+  ];
+
+  const QUALITIES = [
+    { id: "AUTO", label: "Авто", shortLabel: "Авто", hints: [] },
+    { id: "1080p", label: "1080p Full HD", shortLabel: "1080p", hints: ["1080", "fhd", "fullhd", "bdrip", "web-dl"] },
+    { id: "720p", label: "720p HD", shortLabel: "720p", hints: ["720", "hd"] },
+    { id: "480p", label: "480p SD", shortLabel: "480p", hints: ["480", "sd"] },
+    { id: "360p", label: "360p", shortLabel: "360p", hints: ["360"] }
+  ];
+
+  const AUDIO_PRESETS = [
+    { id: "AUTO", label: "Авто", keywords: [] },
+    { id: "DUB", label: "Дубляж", keywords: ["дубл", "dub", "пифагор", "мост", "рус"] },
+    { id: "MULTI", label: "Многоголосый", keywords: ["многогол", "mvo", "tvshows", "jaskier", "newstudio"] },
+    { id: "LOSTFILM", label: "LostFilm", keywords: ["lostfilm", "лостфильм"] },
+    { id: "HDREZKA", label: "HDRezka", keywords: ["hdrezka", "резка", "rezka"] },
+    { id: "RHS", label: "RHS", keywords: ["red head", "rhs", "ред хед"] },
+    { id: "CUBIC", label: "Кубик", keywords: ["кубик", "kubik"] },
+    { id: "ANILIBRIA", label: "АниЛибрия", keywords: ["anilibria", "анилибрия", "anidub", "анимаунт", "субт"] },
+    { id: "ORIGINAL", label: "Оригинал", keywords: ["ориг", "orig", "sub", "субт", "eng"] }
+  ];
+
+  const SPEEDS = ["0.75", "1.0", "1.25", "1.5", "2.0"];
 
   const FILTERS = ["Все", "Топ 250", "Фильмы", "Сериалы", "Фантастика", "Драма", "Триллер", "Аниме", "Комедия"];
 
@@ -79,7 +133,12 @@
   const defaultState = {
     theme: "mauve",
     accent: "mauve",
+    background: "default",
     winterMode: true,
+    defaultQuality: "AUTO",
+    defaultAudioPreset: "AUTO",
+    defaultCustomVoiceover: "",
+    defaultSpeed: "1.0",
     onboardingDone: false,
     basis: "WATCHED",
     aiModel: "KINO_AI",
@@ -155,9 +214,17 @@
   let ocrLoading = false;
   let ocrError = "";
 
+  // Live online recommendation state
+  let liveRecCandidates = [];
+  let liveRecReasons = {};
+  let liveRecLoading = false;
+  let liveRecRefreshSalt = 0;
+  let lastLiveRecSig = "";
+  let liveRecTimer = null;
+
   // In-App Updater state (backed by /api/update/* on local desktop server)
   let updateState = {
-    currentVersion: "1.3.9",
+    currentVersion: "1.4.0",
     status: "IDLE",
     release: null,
     downloadProgress: 0,
@@ -508,7 +575,12 @@
       localStorage.setItem(STORAGE_KEY, JSON.stringify({
         theme: state.theme,
         accent: state.accent,
+        background: state.background || "default",
         winterMode: state.winterMode,
+        defaultQuality: state.defaultQuality || "AUTO",
+        defaultAudioPreset: state.defaultAudioPreset || "AUTO",
+        defaultCustomVoiceover: state.defaultCustomVoiceover || "",
+        defaultSpeed: state.defaultSpeed || "1.0",
         onboardingDone: state.onboardingDone,
         basis: state.basis,
         aiModel: state.aiModel,
@@ -1231,9 +1303,18 @@
     render();
   }
 
+  function isLightUiActive() {
+    const bg = BACKGROUNDS.find((x) => x.id === (state.background || "default"));
+    if (bg && bg.isLight !== null) return bg.isLight;
+    const th = THEMES.find((x) => x.id === state.theme);
+    return Boolean(th?.isLight);
+  }
+
   function applyTheme() {
-    document.documentElement.setAttribute("data-theme", state.theme);
-    document.documentElement.setAttribute("data-accent", state.accent);
+    document.documentElement.setAttribute("data-theme", state.theme || "mauve");
+    document.documentElement.setAttribute("data-accent", state.accent || "mauve");
+    document.documentElement.setAttribute("data-bg", state.background || "default");
+    document.documentElement.setAttribute("data-light-ui", isLightUiActive() ? "true" : "false");
     document.documentElement.setAttribute("data-winter", state.winterMode ? "true" : "false");
     document.documentElement.setAttribute("data-in-player", state.activeTab === "player" ? "true" : "false");
     syncWinterSnowLoop();
@@ -1289,8 +1370,7 @@
       if (ctx) {
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         ctx.clearRect(0, 0, w, h);
-        const isLight = state.theme === "light";
-        const rgb = isLight ? "139, 111, 127" : "247, 239, 243";
+        const rgb = isLightUiActive() ? "139, 111, 127" : "247, 239, 243";
         const tSec = ts / 1000;
         for (const f of snowFlakes) {
           f.y = (f.y + f.vy * (dt / 16)) % 1.06;
@@ -1312,6 +1392,34 @@
     return String(str || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   }
 
+  function pickPreferredStream(streams) {
+    if (!streams.length) return null;
+    const presetObj = AUDIO_PRESETS.find((p) => p.id === (state.defaultAudioPreset || "AUTO"));
+    const customKw = String(state.defaultCustomVoiceover || "").trim().toLowerCase();
+    const audioKeywords = [
+      ...(customKw ? [customKw] : []),
+      ...(presetObj?.keywords || [])
+    ];
+    const qualityObj = QUALITIES.find((q) => q.id === (state.defaultQuality || "AUTO"));
+    const qualityHints = qualityObj?.hints || [];
+
+    if (!audioKeywords.length && !qualityHints.length) return streams[0];
+
+    let best = streams[0];
+    let bestScore = -1;
+    streams.forEach((s, idx) => {
+      const text = `${s.translation || ""} ${s.label || ""} ${s.quality || ""}`.toLowerCase();
+      let score = (s.healthy ? 100 : 0) - idx * 2;
+      if (audioKeywords.some((kw) => kw && text.includes(kw))) score += 60;
+      if (qualityHints.some((qh) => qh && text.includes(qh))) score += 25;
+      if (score > bestScore) {
+        bestScore = score;
+        best = s;
+      }
+    });
+    return best;
+  }
+
   async function loadStreamsForMovie(movie, forceReload = false) {
     if (!movie) return;
     if (!forceReload && currentStreamsKpId === movie.kpId && playerStreams.length) return;
@@ -1329,7 +1437,8 @@
       if (currentStreamsKpId !== movie.kpId) return;
       playerStreams = Array.isArray(data.streams) ? data.streams : [];
       if (playerStreams.length > 0) {
-        activeStreamId = playerStreams[0].id;
+        const preferred = pickPreferredStream(playerStreams);
+        activeStreamId = preferred?.id || playerStreams[0].id;
       } else {
         playerStreamError = "Потоки для этого фильма временно не найдены";
       }
@@ -1420,6 +1529,7 @@
     markMovieMutated(movie.kpId);
     saveState();
     render();
+    scheduleLiveRecommendationsRefresh(false);
   }
 
   function toggleWishlistItemDone(id) {
@@ -1461,47 +1571,149 @@
     render();
   }
 
-  function computeRecommendations() {
-    const watchedIds = new Set(state.watched.map((m) => m.kpId));
+  function getRecommendationSeeds() {
     const ratings = state.userRatings || {};
     const highRated = Object.entries(ratings)
       .filter(([, s]) => s >= 8)
       .map(([id]) => findMovieAny(id))
       .filter(Boolean);
+    const baseSeeds = state.basis === "LIKED"
+      ? (state.liked.length ? state.liked : state.favorites)
+      : state.watched;
+    const seen = new Set();
+    const out = [];
+    for (const m of [...highRated, ...baseSeeds]) {
+      if (!m || !m.kpId || seen.has(m.kpId)) continue;
+      seen.add(m.kpId);
+      out.push(m);
+    }
+    return out;
+  }
+
+  function hasAnyRecommendationSignals() {
+    return (
+      state.watched.length > 0 ||
+      state.liked.length > 0 ||
+      state.favorites.length > 0 ||
+      Object.values(state.userRatings || {}).some((v) => v >= 8)
+    );
+  }
+
+  function scheduleLiveRecommendationsRefresh(forceRotate = false) {
+    const seeds = getRecommendationSeeds();
+    if (!seeds.length) {
+      liveRecCandidates = [];
+      liveRecReasons = {};
+      liveRecLoading = false;
+      lastLiveRecSig = "";
+      return;
+    }
+    const nextSalt = forceRotate ? liveRecRefreshSalt + 1 : liveRecRefreshSalt;
+    const sig = `${state.basis}|${seeds.slice(0, 5).map((s) => s.kpId).join(",")}|${nextSalt}`;
+    if (!forceRotate && sig === lastLiveRecSig && liveRecCandidates.length) return;
+    lastLiveRecSig = sig;
+    liveRecRefreshSalt = nextSalt;
+
+    clearTimeout(liveRecTimer);
+    liveRecTimer = setTimeout(async () => {
+      if (isFullscreenActive()) return;
+      liveRecLoading = true;
+      if (state.activeTab === "catalog") render();
+      try {
+        const excludeIds = [
+          ...state.watched.map((m) => m.kpId),
+          ...state.liked.map((m) => m.kpId),
+          ...state.favorites.map((m) => m.kpId),
+          ...Object.entries(state.userRatings || {}).filter(([, v]) => v >= 1 && v <= 4).map(([k]) => k)
+        ];
+        const r = await fetch("/api/recommendations/live", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            seeds: seeds.slice(0, 5).map((m) => ({
+              kpId: m.kpId,
+              title: m.title,
+              genres: m.genres || [],
+              mediaType: m.mediaType || "FILM"
+            })),
+            excludeIds,
+            refreshSalt: nextSalt
+          })
+        });
+        if (r.ok) {
+          const d = await r.json();
+          if (Array.isArray(d.candidates) && d.candidates.length) {
+            liveRecCandidates = d.candidates;
+          }
+          if (d.reasonHints && typeof d.reasonHints === "object") {
+            liveRecReasons = { ...liveRecReasons, ...d.reasonHints };
+          }
+        }
+      } catch {
+        // offline fallback uses curated pool
+      } finally {
+        liveRecLoading = false;
+        if (state.activeTab === "catalog" && !isFullscreenActive()) render();
+        if (activeModal === "settings") renderModal();
+      }
+    }, forceRotate ? 10 : 320);
+  }
+
+  function computeRecommendations() {
+    const watchedIds = new Set(state.watched.map((m) => m.kpId));
+    const ratings = state.userRatings || {};
     const lowRated = Object.entries(ratings)
       .filter(([, s]) => s >= 1 && s <= 4)
       .map(([id]) => findMovieAny(id))
       .filter(Boolean);
     const lowRatedIds = new Set(lowRated.map((m) => m.kpId));
 
-    const baseSeeds = state.basis === "LIKED"
-      ? (state.liked.length ? state.liked : state.favorites)
-      : state.watched;
-    const seeds = [...highRated, ...baseSeeds];
-
+    const seeds = getRecommendationSeeds();
     if (!seeds.length) {
       return [];
     }
+    const seedIds = new Set(seeds.map((m) => m.kpId));
 
+    const poolMap = new Map();
+    CURATED.forEach((m) => poolMap.set(m.kpId, m));
+    liveRecCandidates.forEach((m) => {
+      if (m && m.kpId && !poolMap.has(m.kpId)) poolMap.set(m.kpId, m);
+    });
+    const liveIds = new Set(liveRecCandidates.map((m) => m.kpId));
+
+    const generic = new Set(["фильм", "сериал", "кино"]);
     const genreScores = {};
     seeds.forEach((m) => {
       const boost = (ratings[m.kpId] >= 9 ? 2.0 : ratings[m.kpId] === 8 ? 1.5 : 1.0);
-      (m.genres || []).forEach((g) => { genreScores[g] = (genreScores[g] || 0) + boost; });
+      (m.genres || []).forEach((g) => {
+        if (!generic.has(String(g).toLowerCase())) {
+          genreScores[g] = (genreScores[g] || 0) + boost;
+        }
+      });
     });
     const dislikedGenres = new Set();
     lowRated.forEach((m) => (m.genres || []).forEach((g) => dislikedGenres.add(g)));
 
-    return CURATED
-      .filter((m) => !watchedIds.has(m.kpId) && !lowRatedIds.has(m.kpId))
+    return [...poolMap.values()]
+      .filter((m) => !watchedIds.has(m.kpId) && !seedIds.has(m.kpId) && !lowRatedIds.has(m.kpId))
       .map((m) => {
         let overlap = (m.genres || []).reduce((acc, g) => acc + (genreScores[g] || 0), 0);
         const penalty = (m.genres || []).filter((g) => dislikedGenres.has(g) && !genreScores[g]).length * 2;
         overlap -= penalty;
-        const match = Math.min(98, Math.max(70, Math.round(78 + overlap * 5 + (m.ratingKp - 7.5) * 4)));
-        return { movie: m, match };
+        const hint = liveRecReasons[m.kpId] || "";
+        const liveBoost = liveIds.has(m.kpId)
+          ? (/режиссёр|серии|вселенн/i.test(hint) ? 14 : 8)
+          : 0;
+        const ratingPart = ((m.ratingKp > 0 ? m.ratingKp : 7.5) - 7.4) * 4;
+        const jitter = liveRecRefreshSalt > 0
+          ? (Math.abs((Number(m.kpId) || 7) * 31 ^ (liveRecRefreshSalt * 7919)) % 13) - 5
+          : 0;
+        const rawScore = 76 + overlap * 5 + ratingPart + liveBoost;
+        const match = Math.min(98, Math.max(70, Math.round(rawScore)));
+        return { movie: m, match, sortScore: rawScore + jitter, reason: hint };
       })
-      .sort((a, b) => b.match - a.match)
-      .slice(0, 8);
+      .sort((a, b) => b.sortScore - a.sortScore)
+      .slice(0, 10);
   }
 
   function getFilteredCatalog() {
@@ -1922,6 +2134,7 @@
   function findMovieAny(kpId) {
     return (
       CURATED.find((m) => m.kpId === kpId) ||
+      liveRecCandidates.find((m) => m.kpId === kpId) ||
       onlineResults.find((m) => m.kpId === kpId) ||
       state.recent.find((m) => m.kpId === kpId) ||
       state.watched.find((m) => m.kpId === kpId) ||
@@ -1937,6 +2150,7 @@
     const spot = featured[state.spotlightIndex % featured.length];
     const isFav = state.favorites.some((m) => m.kpId === spot.kpId);
     const recs = computeRecommendations();
+    const hasSignals = hasAnyRecommendationSignals();
     const displayed = getFilteredCatalog();
     const isSearching = state.searchQuery.trim().length > 0;
 
@@ -1986,20 +2200,32 @@
           </div>
         </div>
 
-        ${recs.length ? `
+        ${(recs.length || hasSignals) ? `
           <div class="section-header">
             <div>
               <div class="section-title">Для вас</div>
-              <div class="section-sub">${state.basis === "LIKED" ? "По лайкам и избранному" : "По истории просмотров"}</div>
+              <div class="section-sub">${liveRecLoading ? "Обновляем живую подборку…" : `${state.basis === "LIKED" ? "По лайкам и избранному" : "По истории просмотров"} · Живой подбор`}</div>
             </div>
-            <div class="segmented">
-              <button class="seg-btn ${state.basis === "WATCHED" ? "active" : ""}" data-basis="WATCHED">По просмотрам</button>
-              <button class="seg-btn ${state.basis === "LIKED" ? "active" : ""}" data-basis="LIKED">По лайкам</button>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <div class="segmented">
+                <button class="seg-btn ${state.basis === "WATCHED" ? "active" : ""}" data-basis="WATCHED">По просмотрам</button>
+                <button class="seg-btn ${state.basis === "LIKED" ? "active" : ""}" data-basis="LIKED">По лайкам</button>
+              </div>
+              <button class="btn-secondary" id="refreshRecsBtn" style="height:34px;padding:0 11px;" title="Обновить живую подборку">${liveRecLoading ? "…" : "↻"}</button>
             </div>
           </div>
-          <div class="movie-shelf">
-            ${recs.map((r) => renderMovieCardHtml(r.movie, `${r.match}% · ${r.movie.ratingKp.toFixed(1)}`)).join("")}
-          </div>
+          ${recs.length ? `
+            <div class="movie-shelf">
+              ${recs.map((r) => renderMovieCardHtml(
+                r.movie,
+                r.movie.ratingKp > 0 ? `${r.match}% · ${r.movie.ratingKp.toFixed(1)}` : `${r.match}% · Живой`
+              )).join("")}
+            </div>
+          ` : `
+            <div class="card" style="padding:16px;">
+              <div class="section-sub">${state.basis === "LIKED" ? "Поставьте лайк или добавьте фильм в избранное — здесь сразу появится живая подборка." : "Отметьте просмотренный фильм — здесь сразу появится живая подборка."}</div>
+            </div>
+          `}
         ` : ""}
       ` : ""}
 
@@ -2508,45 +2734,198 @@
         </div>
       `;
     } else if (activeModal === "appearance") {
-      const isLight = state.theme === "light";
+      const isLight = isLightUiActive();
+      const activeThemeObj = THEMES.find((t) => t.id === state.theme) || THEMES[0];
+      const newThemes = THEMES.filter((t) => t.isNew);
+      const classicThemes = THEMES.filter((t) => !t.isNew);
+      const newAccents = ACCENTS.filter((a) => a.isNew);
+      const classicAccents = ACCENTS.filter((a) => !a.isNew);
+      const activeBgId = state.background || "default";
+
+      const renderThemeRow = (t) => `
+        <button class="inset-row" data-set-theme="${t.id}">
+          <span class="row-left">
+            <span class="theme-mini-swatch" style="background:${t.canvas};">
+              <span class="theme-mini-swatch-surface" style="background:${t.surface};"></span>
+              <span class="theme-mini-swatch-dot" style="background:${t.dot};"></span>
+            </span>
+            <span class="row-text">
+              <span class="row-title">${t.title}</span>
+              <span class="row-sub">${t.subtitle}</span>
+            </span>
+          </span>
+          ${state.theme === t.id ? `<span class="checkmark">✓</span>` : ""}
+        </button>
+      `;
+
+      const renderAccentGrid = (list) => `
+        <div class="accent-grid" style="grid-template-columns:repeat(4,1fr);">
+          ${list.map((a) => {
+            const bg = isLight ? a.light : a.dark;
+            const fg = isLight ? "#FFFFFF" : a.onDark;
+            return `
+              <button class="accent-item" data-set-accent="${a.id}">
+                <span class="accent-orb ${state.accent === a.id ? "selected" : ""}" style="background:${bg};color:${fg};">${state.accent === a.id ? "✓" : ""}</span>
+                <span style="font-size:12px;color:${state.accent === a.id ? "var(--mauve-text-primary)" : "var(--mauve-text-secondary)"};">${a.title}</span>
+              </button>
+            `;
+          }).join("")}
+        </div>
+      `;
+
       host.innerHTML = `
         <div class="modal-sheet">
           <div class="top-bar">
             <div>
               <div style="font-size:20px;font-weight:600;">Оформление</div>
-              <div class="section-sub">Тема и акцентный цвет</div>
+              <div class="section-sub">Темы, цвет фона и акценты</div>
             </div>
             <button class="btn-secondary" id="closeModalBtn">Готово</button>
           </div>
+
           <div class="inset-section">
-            <div class="inset-label">Тема</div>
+            <div class="inset-label">Атмосфера</div>
             <div class="inset-group">
-              ${THEMES.map((t) => `
-                <button class="inset-row" data-set-theme="${t.id}">
-                  <span class="row-text">
-                    <span class="row-title">${t.title}</span>
-                    <span class="row-sub">${t.subtitle}</span>
-                  </span>
-                  ${state.theme === t.id ? `<span class="checkmark">✓</span>` : ""}
-                </button>
-              `).join("")}
+              <button class="inset-row" id="modalToggleWinterBtn">
+                <span class="row-text">
+                  <span class="row-title">Зимний режим</span>
+                  <span class="row-sub">Снег в интерфейсе и новогодняя ёлочка (кроме плеера)</span>
+                </span>
+                ${state.winterMode ? `<span class="checkmark">✓</span>` : ""}
+              </button>
             </div>
           </div>
+
           <div class="inset-section">
-            <div class="inset-label">Акцентный цвет</div>
+            <div class="inset-label">Цвет фона</div>
             <div class="inset-group">
-              <div class="accent-grid">
-                ${ACCENTS.map((a) => {
-                  const bg = isLight ? a.light : a.dark;
-                  const fg = isLight ? "#FFFFFF" : a.onDark;
+              <div class="bg-swatch-row">
+                ${BACKGROUNDS.map((b) => {
+                  const sel = activeBgId === b.id;
+                  const topCol = b.id === "default" ? activeThemeObj.surface : b.top;
+                  const botCol = b.id === "default" ? activeThemeObj.canvas : b.canvas;
+                  const lightSwatch = b.isLight === true || (b.id === "default" && activeThemeObj.isLight);
+                  const iconColor = lightSwatch ? "#1A1418" : "#F6F2F5";
                   return `
-                    <button class="accent-item" data-set-accent="${a.id}">
-                      <span class="accent-orb ${state.accent === a.id ? "selected" : ""}" style="background:${bg};color:${fg};">${state.accent === a.id ? "✓" : ""}</span>
-                      <span style="font-size:12px;color:${state.accent === a.id ? "var(--mauve-text-primary)" : "var(--mauve-text-secondary)"};">${a.title}</span>
+                    <button class="bg-swatch-item" data-set-bg="${b.id}">
+                      <span class="bg-swatch-box ${sel ? "selected" : ""}" style="background:linear-gradient(180deg, ${topCol}, ${botCol});color:${iconColor};">
+                        ${sel ? "✓" : (b.id === "default" ? "✦" : "")}
+                      </span>
+                      <span style="font-size:11.5px;color:${sel ? "var(--mauve-text-primary)" : "var(--mauve-text-secondary)"};">${b.title}</span>
                     </button>
                   `;
                 }).join("")}
               </div>
+            </div>
+          </div>
+
+          <div class="inset-section">
+            <div class="inset-label">Новые оформления</div>
+            <div class="inset-group">${newThemes.map(renderThemeRow).join("")}</div>
+          </div>
+
+          <div class="inset-section">
+            <div class="inset-label">Классические оформления</div>
+            <div class="inset-group">${classicThemes.map(renderThemeRow).join("")}</div>
+          </div>
+
+          <div class="inset-section">
+            <div class="inset-label">Новая палитра акцентов</div>
+            <div class="inset-group">${renderAccentGrid(newAccents)}</div>
+          </div>
+
+          <div class="inset-section">
+            <div class="inset-label">Классические акценты</div>
+            <div class="inset-group">${renderAccentGrid(classicAccents)}</div>
+          </div>
+        </div>
+      `;
+    } else if (activeModal === "settings") {
+      host.innerHTML = `
+        <div class="modal-sheet">
+          <div class="top-bar">
+            <div>
+              <div style="font-size:20px;font-weight:600;">Плеер и рекомендации</div>
+              <div class="section-sub">Качество, озвучка и живой подбор</div>
+            </div>
+            <button class="btn-secondary" id="closeModalBtn">Готово</button>
+          </div>
+
+          <div class="inset-section">
+            <div class="inset-label">Качество и озвучка по умолчанию</div>
+            <div class="inset-group" style="padding:14px;display:flex;flex-direction:column;gap:14px;">
+              <div>
+                <div class="section-sub" style="margin-bottom:8px;">Качество видео</div>
+                <div class="chip-row">
+                  ${QUALITIES.map((q) => `
+                    <button class="chip-btn ${(state.defaultQuality || "AUTO") === q.id ? "active" : ""}" data-def-quality="${q.id}">${q.label}</button>
+                  `).join("")}
+                </div>
+              </div>
+
+              <div style="border-top:1px solid var(--mauve-divider);padding-top:12px;">
+                <div class="section-sub" style="margin-bottom:8px;">Озвучка / студия</div>
+                <div class="chip-row">
+                  ${AUDIO_PRESETS.map((a) => `
+                    <button class="chip-btn ${(state.defaultAudioPreset || "AUTO") === a.id ? "active" : ""}" data-def-audio="${a.id}">${a.label}</button>
+                  `).join("")}
+                </div>
+              </div>
+
+              <div>
+                <div class="section-sub" style="margin-bottom:6px;">Своя студия озвучки (необязательно)</div>
+                <input class="auth-input" id="customVoiceoverInput" placeholder="Например: Пифагор, RHS, Jaskier, Субтитры" value="${esc(state.defaultCustomVoiceover || "")}" />
+                <div class="section-sub" style="font-size:11.5px;margin-top:5px;">Применяется автоматически при запуске фильма, если дорожка есть в источниках.</div>
+              </div>
+
+              <div style="border-top:1px solid var(--mauve-divider);padding-top:12px;">
+                <div class="section-sub" style="margin-bottom:8px;">Скорость воспроизведения</div>
+                <div class="chip-row">
+                  ${SPEEDS.map((sp) => `
+                    <button class="chip-btn ${(state.defaultSpeed || "1.0") === sp ? "active" : ""}" data-def-speed="${sp}">${sp}×</button>
+                  `).join("")}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="inset-section">
+            <div class="inset-label">Живые рекомендации</div>
+            <div class="inset-group">
+              <button class="inset-row" data-settings-basis="WATCHED">
+                <span class="row-text">
+                  <span class="row-title">По истории просмотров</span>
+                  <span class="row-sub">На основе фильмов и сериалов, которые вы уже посмотрели</span>
+                </span>
+                ${state.basis === "WATCHED" ? `<span class="checkmark">✓</span>` : ""}
+              </button>
+              <button class="inset-row" data-settings-basis="LIKED">
+                <span class="row-text">
+                  <span class="row-title">По лайкам и избранному</span>
+                  <span class="row-sub">На основе фильмов с лайком и сохранённых в избранное</span>
+                </span>
+                ${state.basis === "LIKED" ? `<span class="checkmark">✓</span>` : ""}
+              </button>
+              <button class="inset-row" id="settingsRefreshRecsBtn">
+                <span class="row-text">
+                  <span class="row-title">${liveRecLoading ? "Обновляем подборку…" : "Обновить подборку сейчас"}</span>
+                  <span class="row-sub">Загрузить свежие фильмы по вашим вкусам</span>
+                </span>
+                <span class="row-trailing">↻</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="inset-section">
+            <div class="inset-label">История</div>
+            <div class="inset-group">
+              <button class="inset-row" id="settingsClearHistoryBtn">
+                <span class="row-text">
+                  <span class="row-title">Очистить историю просмотра</span>
+                  <span class="row-sub">Сбросить список недавно открытых фильмов</span>
+                </span>
+                <span class="row-trailing">›</span>
+              </button>
             </div>
           </div>
         </div>
@@ -2966,12 +3345,17 @@
     document.getElementById("badgeFavorites").textContent = state.favorites.length;
     document.getElementById("sidebarAiModel").textContent = state.aiModel === "GEMINI" ? "Gemini 2.5 Flash" : "KinoAI";
     const t = THEMES.find((x) => x.id === state.theme)?.title || "Mauve";
+    const bg = BACKGROUNDS.find((x) => x.id === (state.background || "default"));
     const a = ACCENTS.find((x) => x.id === state.accent)?.title || "Mauve";
-    document.getElementById("sidebarThemeLabel").textContent = `${t} · ${a}`;
-    document.getElementById("sidebarBasisLabel").textContent = state.basis === "LIKED" ? "По лайкам и избранному" : "По истории просмотров";
-    const wlLabel = document.getElementById("sidebarWinterLabel");
-    if (wlLabel) wlLabel.textContent = state.winterMode ? "Вкл" : "Выкл";
-    document.getElementById("btnToggleWinter")?.classList.toggle("active", Boolean(state.winterMode));
+    const themeSub = bg && bg.id !== "default" ? `${t} · ${bg.title}` : `${t} · ${a}`;
+    const themeEl = document.getElementById("sidebarThemeLabel");
+    if (themeEl) themeEl.textContent = themeSub;
+
+    const qObj = QUALITIES.find((q) => q.id === (state.defaultQuality || "AUTO"));
+    const aObj = AUDIO_PRESETS.find((x) => x.id === (state.defaultAudioPreset || "AUTO"));
+    const voiceLabel = (state.defaultCustomVoiceover || "").trim() || aObj?.label || "Авто";
+    const playerEl = document.getElementById("sidebarPlayerLabel");
+    if (playerEl) playerEl.textContent = `${qObj?.shortLabel || "Авто"} · ${voiceLabel}`;
 
     const updSub = document.getElementById("sidebarUpdateSub");
     const updBadge = document.getElementById("sidebarUpdateBadge");
@@ -3152,7 +3536,12 @@
         state.basis = b.dataset.basis;
         saveState();
         render();
+        scheduleLiveRecommendationsRefresh(false);
       });
+    });
+
+    main.querySelector("#refreshRecsBtn")?.addEventListener("click", () => {
+      scheduleLiveRecommendationsRefresh(true);
     });
 
     main.querySelectorAll("[data-filter]").forEach((b) => {
@@ -3317,6 +3706,69 @@
         updateSidebar();
         renderModal();
       });
+    });
+    host.querySelectorAll("[data-set-bg]").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.background = b.dataset.setBg;
+        applyTheme();
+        saveState();
+        updateSidebar();
+        renderModal();
+      });
+    });
+    host.querySelector("#modalToggleWinterBtn")?.addEventListener("click", () => {
+      state.winterMode = !state.winterMode;
+      applyTheme();
+      saveState();
+      updateSidebar();
+      renderModal();
+    });
+    host.querySelectorAll("[data-def-quality]").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.defaultQuality = b.dataset.defQuality;
+        saveState();
+        updateSidebar();
+        renderModal();
+      });
+    });
+    host.querySelectorAll("[data-def-audio]").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.defaultAudioPreset = b.dataset.defAudio;
+        saveState();
+        updateSidebar();
+        renderModal();
+      });
+    });
+    host.querySelector("#customVoiceoverInput")?.addEventListener("input", (e) => {
+      state.defaultCustomVoiceover = e.target.value.slice(0, 48);
+      saveState();
+      updateSidebar();
+    });
+    host.querySelectorAll("[data-def-speed]").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.defaultSpeed = b.dataset.defSpeed;
+        saveState();
+        updateSidebar();
+        renderModal();
+      });
+    });
+    host.querySelectorAll("[data-settings-basis]").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.basis = b.dataset.settingsBasis;
+        saveState();
+        render();
+        scheduleLiveRecommendationsRefresh(false);
+      });
+    });
+    host.querySelector("#settingsRefreshRecsBtn")?.addEventListener("click", () => {
+      scheduleLiveRecommendationsRefresh(true);
+    });
+    host.querySelector("#settingsClearHistoryBtn")?.addEventListener("click", () => {
+      state.recent = [];
+      state.progressMap = {};
+      saveState();
+      activeModal = null;
+      render();
     });
     host.querySelectorAll("[data-ai-model]").forEach((b) => {
       b.addEventListener("click", () => { state.aiModel = b.dataset.aiModel; saveState(); renderModal(); });
@@ -3511,13 +3963,8 @@
     const pool = unwatched.length ? unwatched : CURATED;
     openMovie(pool[Math.floor(Math.random() * pool.length)]);
   });
-  document.getElementById("btnOpenAppearance").addEventListener("click", () => { activeModal = "appearance"; renderModal(); });
-  document.getElementById("btnToggleWinter")?.addEventListener("click", () => {
-    state.winterMode = !state.winterMode;
-    saveState();
-    render();
-  });
-  document.getElementById("btnReopenOnboarding").addEventListener("click", () => { activeModal = "onboarding"; renderModal(); });
+  document.getElementById("btnOpenAppearance")?.addEventListener("click", () => { activeModal = "appearance"; renderModal(); });
+  document.getElementById("btnOpenSettings")?.addEventListener("click", () => { activeModal = "settings"; renderModal(); });
   document.getElementById("btnOpenUpdates")?.addEventListener("click", () => {
     activeModal = "updates";
     renderModal();
@@ -3554,10 +4001,11 @@
       }
     })
     .catch(() => {
-      if (versionEl) versionEl.textContent = "Mauve v1.3.9";
+      if (versionEl) versionEl.textContent = "Mauve v1.4.0";
     });
 
   render();
+  scheduleLiveRecommendationsRefresh(false);
 
   // Initialize updater status & run silent GitHub update check (auto-downloads EXE on Windows)
   pollUpdateStatus().then(() => {

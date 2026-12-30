@@ -1,20 +1,20 @@
 {
-  "publishedAt": "2026-12-29",
-  "releaseNotes": "Убраны все предустановленные фильмы в избранном, просмотренных, списке желаний и рекомендациях (Android + ПК). Исправлен вылет/сброс полноэкранного плеера на ПК каждые 1–2 минуты во время фоновой синхронизации.",
+  "publishedAt": "2026-12-30",
+  "releaseNotes": "Живые онлайн-рекомендации (Wikidata + Кинопоиск с кнопкой обновления), настройки качества видео и озвучки по умолчанию, переработанное лаконичное боковое меню, 6 новых тем оформления, 8 новых акцентных цветов и выбор цвета фона (все классические темы и акценты сохранены).",
   "mandatory": false,
   "android": {
-    "versionName": "1.3.9",
-    "versionCode": 15,
-    "downloadUrl": "https://github.com/aga28307-cmyk/mauve/releases/download/v1.3.9/mauve-1.3.9-release.apk",
+    "versionName": "1.4.0",
+    "versionCode": 16,
+    "downloadUrl": "https://github.com/aga28307-cmyk/mauve/releases/download/v1.4.0/mauve-1.4.0-release.apk",
     "fileSizeBytes": 0,
-    "releaseNotes": "Убраны предустановленные фильмы в избранном, просмотренных, списке желаний и рекомендациях — всё формируется только на основе ваших действий.",
+    "releaseNotes": "Живые рекомендации, качество и озвучка по умолчанию в настройках, чистое боковое меню, новые темы оформления, новая палитра акцентов и настройка цвета фона.",
     "mandatory": false
   },
   "windows": {
-    "versionName": "1.3.9",
-    "downloadUrl": "https://github.com/aga28307-cmyk/mauve/releases/download/v1.3.9/Mauve-Setup-1.3.9.exe",
+    "versionName": "1.4.0",
+    "downloadUrl": "https://github.com/aga28307-cmyk/mauve/releases/download/v1.4.0/Mauve-Setup-1.4.0.exe",
     "fileSizeBytes": 0,
-    "releaseNotes": "Исправлены вылеты полноэкранного плеера (фоновая синхронизация больше не пересоздаёт iframe видео + защита WebView2 ProcessFailed) и убраны все предустановленные фильмы.",
+    "releaseNotes": "Живые рекомендации с обновлением, качество и озвучка по умолчанию, обновлённое боковое меню, 6 новых тем, 8 новых акцентов и выбор цвета фона.",
     "mandatory": false
   }
 }

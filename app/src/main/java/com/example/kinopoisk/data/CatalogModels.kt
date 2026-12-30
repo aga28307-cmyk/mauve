@@ -96,8 +96,13 @@ enum class PlaybackSpeed(val rate: Float, val label: String) {
 
 enum class AudioTrackPreset(val label: String, val shortLabel: String, val keywords: List<String>) {
     AUTO("Авто (по умолчанию)", "Авто", emptyList()),
-    DUB("Дубляж", "Дубляж", listOf("дубл", "dub", "рус", "пифагор", "мост")),
-    MULTI("Многоголосый", "Многогол.", listOf("многогол", "lostfilm", "hdrezka", "rhs", "red head", "кубик", "tvshows")),
+    DUB("Дубляж", "Дубляж", listOf("дубл", "dub", "пифагор", "мост", "полное дубл", "рус")),
+    MULTI("Многоголосый", "Многогол.", listOf("многогол", "mvo", "tvshows", "jaskier", "newstudio")),
+    LOSTFILM("LostFilm", "LostFilm", listOf("lostfilm", "лостфильм")),
+    HDREZKA("HDRezka Studio", "HDRezka", listOf("hdrezka", "резка", "rezka")),
+    RHS("Red Head Sound", "RHS", listOf("red head", "rhs", "ред хед")),
+    CUBIC("Кубик в кубе", "Кубик", listOf("кубик", "kubik")),
+    ANILIBRIA("АниЛибрия / Аниме", "АниЛибрия", listOf("anilibria", "анилибрия", "anidub", "анимаунт", "субт")),
     ORIGINAL("Оригинал / Субтитры", "Оригинал", listOf("ориг", "orig", "sub", "субт", "eng"))
 }
 
@@ -130,14 +135,28 @@ data class PlayerSettingsState(
     val quality: VideoQuality = VideoQuality.AUTO,
     val speed: PlaybackSpeed = PlaybackSpeed.X1_0,
     val audioPreset: AudioTrackPreset = AudioTrackPreset.AUTO,
+    val customVoiceover: String = "",
     val selectedTrackIndex: Int? = null,
     val detectedTracks: List<DetectedPlayerTrack> = emptyList()
 ) {
+    val effectiveAudioKeywords: List<String>
+        get() {
+            val custom = customVoiceover.trim()
+            return if (custom.isNotEmpty()) {
+                listOf(custom.lowercase()) + audioPreset.keywords
+            } else {
+                audioPreset.keywords
+            }
+        }
+
+    val defaultAudioSummaryLabel: String
+        get() = customVoiceover.trim().takeIf { it.isNotEmpty() }?.take(14) ?: audioPreset.shortLabel
+
     val activeAudioLabel: String
         get() {
             val activeDetected = detectedTracks.firstOrNull { it.index == selectedTrackIndex }
                 ?: detectedTracks.firstOrNull { it.isActive }
-            return activeDetected?.cleanLabel?.take(16) ?: audioPreset.shortLabel
+            return activeDetected?.cleanLabel?.take(16) ?: defaultAudioSummaryLabel
         }
 }
 

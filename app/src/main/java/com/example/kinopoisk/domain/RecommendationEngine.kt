@@ -22,11 +22,27 @@ object RecommendationEngine {
         likedMovies: List<CatalogMovie>,
         favoriteMovies: List<CatalogMovie>,
         userRatings: Map<String, Int> = emptyMap(),
-        limit: Int = 8
+        limit: Int = 8,
+        liveCandidates: List<CatalogMovie> = emptyList(),
+        liveReasonHints: Map<String, String> = emptyMap(),
+        refreshSeed: Int = 0
     ): List<RecommendedMovie> {
         val watchedIds = watchedItems.map { it.movie.kpId }.toSet()
+        val mergedPoolMap = LinkedHashMap<String, CatalogMovie>()
+        // Prefer richer curated metadata first, then append all live-discovered online candidates
+        allMovies.forEach { mergedPoolMap[it.kpId] = it }
+        liveCandidates.forEach { live ->
+            val existing = mergedPoolMap[live.kpId]
+            if (existing == null) {
+                mergedPoolMap[live.kpId] = live
+            } else if (existing.genres.size <= 1 && live.genres.size > 1) {
+                mergedPoolMap[live.kpId] = existing.copy(genres = live.genres)
+            }
+        }
+        val candidatePool = mergedPoolMap.values.toList()
+
         val movieById = buildMap {
-            allMovies.forEach { put(it.kpId, it) }
+            candidatePool.forEach { put(it.kpId, it) }
             watchedItems.forEach { put(it.movie.kpId, it.movie) }
             likedMovies.forEach { put(it.kpId, it) }
             favoriteMovies.forEach { put(it.kpId, it) }
@@ -60,11 +76,11 @@ object RecommendationEngine {
 
         val seedIds = seeds.map { it.kpId }.toSet()
         val lowRatedIds = lowRatedMovies.map { it.kpId }.toSet()
-        val candidates = allMovies.filter {
+        val candidates = candidatePool.filter {
             it.kpId !in watchedIds && it.kpId !in seedIds && it.kpId !in lowRatedIds
         }
-            .ifEmpty { allMovies.filter { it.kpId !in seedIds } }
-            .ifEmpty { allMovies }
+            .ifEmpty { candidatePool.filter { it.kpId !in seedIds } }
+            .ifEmpty { candidatePool }
 
         if (seeds.isEmpty()) {
             return emptyList()
@@ -78,6 +94,8 @@ object RecommendationEngine {
         var yearSum = 0
         var yearCount = 0
 
+        val genericGenreLabels = setOf("фильм", "сериал", "кино")
+
         seeds.forEachIndexed { idx, seed ->
             val recencyBoost = 1.0 + ((seeds.size - idx).toDouble() / seeds.size.coerceAtLeast(1) * 0.35)
             val userScore = userRatings[seed.kpId]
@@ -90,8 +108,9 @@ object RecommendationEngine {
                 else -> 0.25
             }
             seed.genres.forEachIndexed { gIdx, genre ->
-                val primaryBoost = if (gIdx == 0) 1.35 else 1.0
                 val key = genre.lowercase()
+                if (key in genericGenreLabels) return@forEachIndexed
+                val primaryBoost = if (gIdx == 0) 1.35 else 1.0
                 genreWeights[key] = (genreWeights[key] ?: 0.0) + recencyBoost * primaryBoost * ratingMultiplier
             }
             if (seed.mediaType == MediaType.SERIES) seriesCount++ else filmCount++
@@ -105,7 +124,9 @@ object RecommendationEngine {
             val penaltyStrength = (5 - (userRatings[disliked.kpId] ?: 4)).coerceIn(1, 4) * 5.0
             disliked.genres.forEach { genre ->
                 val key = genre.lowercase()
-                dislikedGenrePenalties[key] = (dislikedGenrePenalties[key] ?: 0.0) + penaltyStrength
+                if (key !in genericGenreLabels) {
+                    dislikedGenrePenalties[key] = (dislikedGenrePenalties[key] ?: 0.0) + penaltyStrength
+                }
             }
         }
 
@@ -117,6 +138,8 @@ object RecommendationEngine {
             else -> null
         }
 
+        val liveIds = liveCandidates.map { it.kpId }.toSet()
+
         return candidates.map { candidate ->
             var score = 0.0
 
@@ -124,6 +147,7 @@ object RecommendationEngine {
             val matchedGenres = mutableListOf<String>()
             candidate.genres.forEach { genre ->
                 val key = genre.lowercase()
+                if (key in genericGenreLabels) return@forEach
                 val weight = genreWeights[key]
                 if (weight != null) {
                     score += (weight / maxGenreWeight) * 24.0
@@ -136,24 +160,46 @@ object RecommendationEngine {
             }
             score = score.coerceIn(-12.0, 60.0)
 
-            // 2. Media type affinity (up to 12 pts)
+            // 2. Live online semantic relevance boost (same director / franchise / Wikidata / live search)
+            val liveHint = liveReasonHints[candidate.kpId].orEmpty()
+            if (candidate.kpId in liveIds) {
+                score += when {
+                    liveHint.contains("режиссёр", ignoreCase = true) ||
+                        liveHint.contains("вселенн", ignoreCase = true) ||
+                        liveHint.contains("франшиз", ignoreCase = true) -> 28.0
+                    liveHint.isNotBlank() -> 19.0
+                    else -> 12.0
+                }
+            }
+
+            // 3. Media type affinity (up to 12 pts)
             if (preferredType == null || candidate.mediaType == preferredType) {
                 score += 12.0
             }
 
-            // 3. Era similarity (up to 10 pts)
+            // 4. Era similarity (up to 10 pts)
             if (candidate.year > 1900) {
                 val yearDiff = abs(candidate.year - avgYear)
                 score += (10.0 - (yearDiff * 0.35)).coerceIn(0.0, 10.0)
             }
 
-            // 4. Quality / Kinopoisk rating boost (up to 16 pts)
-            score += ((candidate.ratingKp - 6.5).coerceAtLeast(0.0) * 6.0).coerceAtMost(16.0)
+            // 5. Quality / Kinopoisk rating boost (up to 16 pts)
+            val effectiveRating = if (candidate.ratingKp > 0.0) candidate.ratingKp else 7.4
+            score += ((effectiveRating - 6.5).coerceAtLeast(0.0) * 6.0).coerceAtMost(16.0)
+
+            // 6. Controlled diversity jitter when user clicks "Обновить" (refreshSeed > 0)
+            val rotationJitter = if (refreshSeed > 0) {
+                val h = ((candidate.kpId.hashCode() * 31) xor (refreshSeed * 7919)) and 0x7FFFFFFF
+                (h % 19).toDouble() - 6.0
+            } else {
+                0.0
+            }
 
             // Find best anchor seed (favoring highly user-rated seeds when genres match)
             val bestAnchor = seeds.maxByOrNull { seed ->
                 var overlap = seed.genres.count { g ->
-                    candidate.genres.any { it.equals(g, ignoreCase = true) }
+                    g.lowercase() !in genericGenreLabels &&
+                        candidate.genres.any { it.equals(g, ignoreCase = true) }
                 } * 3
                 if (seed.mediaType == candidate.mediaType) overlap += 1
                 val anchorRating = userRatings[seed.kpId]
@@ -163,16 +209,17 @@ object RecommendationEngine {
                 overlap
             }
 
-            val matchPercent = (64 + score * 0.35).roundToInt().coerceIn(66, 98)
+            val matchPercent = (64 + score * 0.35).roundToInt().coerceIn(68, 98)
             val reason = buildReason(
                 basis = basis,
                 anchor = bestAnchor,
                 anchorUserRating = bestAnchor?.let { userRatings[it.kpId] },
                 matchedGenres = matchedGenres,
-                candidate = candidate
+                candidate = candidate,
+                liveHint = liveHint
             )
 
-            Triple(candidate, score, RecommendedMovie(candidate, matchPercent, reason))
+            Triple(candidate, score + rotationJitter, RecommendedMovie(candidate, matchPercent, reason))
         }
             .sortedByDescending { it.second }
             .take(limit)
@@ -184,10 +231,12 @@ object RecommendationEngine {
         anchor: CatalogMovie?,
         anchorUserRating: Int?,
         matchedGenres: List<String>,
-        candidate: CatalogMovie
+        candidate: CatalogMovie,
+        liveHint: String = ""
     ): String {
         val genreSuffix = matchedGenres.take(2).joinToString(", ")
         return when {
+            liveHint.isNotBlank() -> liveHint
             anchor != null && anchorUserRating != null && anchorUserRating >= 8 && genreSuffix.isNotBlank() -> {
                 "Вы оценили «${anchor.title}» на $anchorUserRating/10 • $genreSuffix"
             }

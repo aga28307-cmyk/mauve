@@ -42,4 +42,33 @@ class ThemePaletteTest {
         assertTrue(light.canvas.red > 0.9f)
         assertTrue(light.textPrimary.red < 0.2f)
     }
+
+    @Test
+    fun allBackgroundTintsOverrideCanvasAndPreserveContrast() {
+        for (bg in AppBackgroundTint.entries) {
+            val palette = resolveCinemaPalette(
+                preset = AppThemePreset.MAUVE,
+                accentColor = AppAccentColor.LAVENDER,
+                backgroundTint = bg
+            )
+            assertEquals(bg, palette.backgroundTint)
+            assertNotEquals(palette.canvas, palette.textPrimary)
+            assertNotEquals(palette.accent, palette.onAccent)
+            if (bg != AppBackgroundTint.THEME_DEFAULT) {
+                assertEquals(bg.canvas, palette.canvas)
+                assertEquals(bg.isDark, palette.isDark)
+            } else {
+                assertEquals(MauveTokens.Background, palette.canvas)
+            }
+        }
+    }
+
+    @Test
+    fun preservesClassicThemesAndAddsNewThemesAndAccents() {
+        assertTrue(AppThemePreset.entries.any { !it.isNewEdition && it == AppThemePreset.MAUVE })
+        assertTrue(AppThemePreset.entries.any { !it.isNewEdition && it == AppThemePreset.LIGHT_GLASS })
+        assertTrue(AppThemePreset.entries.count { it.isNewEdition } >= 6)
+        assertTrue(AppAccentColor.entries.count { !it.isNewPalette } == 6)
+        assertTrue(AppAccentColor.entries.count { it.isNewPalette } >= 8)
+    }
 }

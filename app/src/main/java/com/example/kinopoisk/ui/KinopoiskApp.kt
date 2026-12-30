@@ -87,7 +87,6 @@ import androidx.navigation3.ui.NavDisplay
 import androidx.window.core.layout.WindowSizeClass
 import com.example.kinopoisk.data.AiAdvisorResult
 import com.example.kinopoisk.data.AiModelOption
-import com.example.kinopoisk.data.AudioTrackPreset
 import com.example.kinopoisk.data.CatalogMovie
 import com.example.kinopoisk.data.CuratedKinopoiskCatalog
 import com.example.kinopoisk.data.DetectedPlayerTrack
@@ -107,6 +106,7 @@ import com.example.kinopoisk.ui.components.WinterSnowfallOverlay
 import com.example.kinopoisk.ui.screens.AccountAuthBottomSheet
 import com.example.kinopoisk.ui.screens.AiMovieAdvisorBottomSheet
 import com.example.kinopoisk.ui.screens.AiMovieAdvisorContent
+import com.example.kinopoisk.ui.screens.AppSettingsBottomSheet
 import com.example.kinopoisk.ui.screens.AppUpdateBanner
 import com.example.kinopoisk.ui.screens.AppUpdateBottomSheet
 import com.example.kinopoisk.ui.screens.AppUpdatePromptDialog
@@ -123,6 +123,7 @@ import com.example.kinopoisk.ui.screens.WishlistScreen
 import com.example.kinopoisk.ui.state.KinopoiskUiState
 import com.example.kinopoisk.ui.state.KinopoiskViewModel
 import com.example.kinopoisk.ui.theme.AppAccentColor
+import com.example.kinopoisk.ui.theme.AppBackgroundTint
 import com.example.kinopoisk.ui.theme.AppThemePreset
 import com.example.kinopoisk.ui.theme.CinemaTheme
 import com.example.kinopoisk.ui.theme.KinopoiskTheme
@@ -156,7 +157,8 @@ fun KinopoiskApp(
 
     KinopoiskTheme(
         themePreset = uiState.themePreset,
-        accentColor = uiState.accentColor
+        accentColor = uiState.accentColor,
+        backgroundTint = uiState.backgroundTint
     ) {
         CompositionLocalProvider(LocalWinterModeEnabled provides uiState.isWinterModeEnabled) {
         val colors = CinemaTheme.colors
@@ -301,10 +303,8 @@ fun KinopoiskApp(
                 onOpenUpdateSheet = { viewModel.setUpdateSheetOpen(true) },
                 onDismissUpdateBanner = viewModel::dismissUpdateBanner,
                 onOpenAppearanceSettings = { viewModel.setAppearanceSheetOpen(true) },
-                onSelectAccentColor = viewModel::setAccentColor,
-                onToggleWinterMode = viewModel::toggleWinterMode,
+                onOpenAppSettings = { viewModel.setAppSettingsSheetOpen(true) },
                 onOpenAiAdvisor = { viewModel.setAiAdvisorOpen(true) },
-                onSelectRecommendationBasis = viewModel::setRecommendationBasis,
                 onOpenFavorites = { navigateToTopLevel(BookmarksDestination) },
                 onOpenWishlistImport = {
                     navigateToTopLevel(WishlistDestination)
@@ -313,11 +313,6 @@ fun KinopoiskApp(
                 onPlayRandomMovie = {
                     viewModel.pickRandomUnwatchedMovie()?.let { openMovieInPlayer(it) }
                 },
-                onSelectQuality = viewModel::selectVideoQuality,
-                onSelectSpeed = viewModel::selectPlaybackSpeed,
-                onSelectAudioPreset = viewModel::selectAudioPreset,
-                onSelectMirror = viewModel::selectPlayerMirror,
-                onClearHistory = viewModel::clearPlaybackHistory,
                 content = { contentPadding ->
                     NavDisplay(
                         backStack = backStack,
@@ -341,6 +336,9 @@ fun KinopoiskApp(
                                         },
                                         onOpenAiAdvisor = { viewModel.setAiAdvisorOpen(true) },
                                         onSelectRecommendationBasis = viewModel::setRecommendationBasis,
+                                        onRefreshRecommendations = {
+                                            viewModel.refreshLiveRecommendations(forceRotate = true)
+                                        },
                                         onSearchQueryChange = viewModel::onCatalogSearchQueryChanged,
                                         onSelectFilter = viewModel::selectCatalogFilter,
                                         onPlayMovie = ::openMovieDetail,
@@ -529,10 +527,8 @@ fun KinopoiskApp(
                             onOpenAccountSheet = { viewModel.setAccountSheetOpen(true) },
                             onOpenUpdateSheet = { viewModel.setUpdateSheetOpen(true) },
                             onOpenAppearanceSettings = { viewModel.setAppearanceSheetOpen(true) },
-                            onSelectAccentColor = viewModel::setAccentColor,
-                            onToggleWinterMode = viewModel::toggleWinterMode,
+                            onOpenAppSettings = { viewModel.setAppSettingsSheetOpen(true) },
                             onOpenAiAdvisor = { viewModel.setAiAdvisorOpen(true) },
-                            onSelectRecommendationBasis = viewModel::setRecommendationBasis,
                             onOpenFavorites = { navigateToTopLevel(BookmarksDestination) },
                             onOpenWishlistImport = {
                                 navigateToTopLevel(WishlistDestination)
@@ -540,12 +536,7 @@ fun KinopoiskApp(
                             },
                             onPlayRandomMovie = {
                                 viewModel.pickRandomUnwatchedMovie()?.let { openMovieInPlayer(it) }
-                            },
-                            onSelectQuality = viewModel::selectVideoQuality,
-                            onSelectSpeed = viewModel::selectPlaybackSpeed,
-                            onSelectAudioPreset = viewModel::selectAudioPreset,
-                            onSelectMirror = viewModel::selectPlayerMirror,
-                            onClearHistory = viewModel::clearPlaybackHistory
+                            }
                         )
                     }
                 },
@@ -588,11 +579,33 @@ fun KinopoiskApp(
             ThemeAppearanceBottomSheet(
                 selectedTheme = uiState.themePreset,
                 selectedAccent = uiState.accentColor,
+                selectedBackground = uiState.backgroundTint,
                 isWinterModeEnabled = uiState.isWinterModeEnabled,
                 onSelectTheme = { preset -> viewModel.setThemePreset(preset) },
                 onSelectAccent = viewModel::setAccentColor,
+                onSelectBackground = viewModel::setBackgroundTint,
                 onToggleWinterMode = viewModel::setWinterModeEnabled,
                 onDismiss = { viewModel.setAppearanceSheetOpen(false) }
+            )
+        }
+
+        if (uiState.isAppSettingsSheetOpen) {
+            AppSettingsBottomSheet(
+                playerSettings = uiState.playerSettings,
+                activeMirror = uiState.activePlayerMirror,
+                recommendationBasis = uiState.recommendationBasis,
+                isRefreshingRecommendations = uiState.isLoadingLiveRecommendations,
+                onSelectQuality = viewModel::selectVideoQuality,
+                onSelectAudioPreset = viewModel::selectAudioPreset,
+                onCustomVoiceoverChange = viewModel::setCustomVoiceover,
+                onSelectSpeed = viewModel::selectPlaybackSpeed,
+                onSelectMirror = viewModel::selectPlayerMirror,
+                onSelectRecommendationBasis = viewModel::setRecommendationBasis,
+                onRefreshRecommendations = {
+                    viewModel.refreshLiveRecommendations(forceRotate = true)
+                },
+                onClearHistory = viewModel::clearPlaybackHistory,
+                onDismiss = { viewModel.setAppSettingsSheetOpen(false) }
             )
         }
 
@@ -664,18 +677,11 @@ fun KinopoiskShell(
     onOpenUpdateSheet: () -> Unit = {},
     onDismissUpdateBanner: () -> Unit = {},
     onOpenAppearanceSettings: () -> Unit,
-    onSelectAccentColor: (AppAccentColor) -> Unit,
-    onToggleWinterMode: () -> Unit,
+    onOpenAppSettings: () -> Unit = {},
     onOpenAiAdvisor: () -> Unit,
-    onSelectRecommendationBasis: (RecommendationBasis) -> Unit,
     onOpenFavorites: () -> Unit,
     onOpenWishlistImport: () -> Unit,
     onPlayRandomMovie: () -> Unit,
-    onSelectQuality: (VideoQuality) -> Unit,
-    onSelectSpeed: (PlaybackSpeed) -> Unit,
-    onSelectAudioPreset: (AudioTrackPreset) -> Unit,
-    onSelectMirror: (PlayerMirror) -> Unit,
-    onClearHistory: () -> Unit,
     content: @Composable (PaddingValues) -> Unit
 ) {
     val colors = CinemaTheme.colors
@@ -721,18 +727,11 @@ fun KinopoiskShell(
                     onOpenAccountSheet = onOpenAccountSheet,
                     onOpenUpdateSheet = onOpenUpdateSheet,
                     onOpenAppearanceSettings = onOpenAppearanceSettings,
-                    onSelectAccentColor = onSelectAccentColor,
-                    onToggleWinterMode = onToggleWinterMode,
+                    onOpenAppSettings = onOpenAppSettings,
                     onOpenAiAdvisor = onOpenAiAdvisor,
-                    onSelectRecommendationBasis = onSelectRecommendationBasis,
                     onOpenFavorites = onOpenFavorites,
                     onOpenWishlistImport = onOpenWishlistImport,
-                    onPlayRandomMovie = onPlayRandomMovie,
-                    onSelectQuality = onSelectQuality,
-                    onSelectSpeed = onSelectSpeed,
-                    onSelectAudioPreset = onSelectAudioPreset,
-                    onSelectMirror = onSelectMirror,
-                    onClearHistory = onClearHistory
+                    onPlayRandomMovie = onPlayRandomMovie
                 )
             }
 
@@ -839,18 +838,11 @@ private fun ExpandableTabletSidebar(
     onOpenAccountSheet: () -> Unit = {},
     onOpenUpdateSheet: () -> Unit = {},
     onOpenAppearanceSettings: () -> Unit,
-    onSelectAccentColor: (AppAccentColor) -> Unit,
-    onToggleWinterMode: () -> Unit,
+    onOpenAppSettings: () -> Unit = {},
     onOpenAiAdvisor: () -> Unit,
-    onSelectRecommendationBasis: (RecommendationBasis) -> Unit,
     onOpenFavorites: () -> Unit,
     onOpenWishlistImport: () -> Unit,
-    onPlayRandomMovie: () -> Unit,
-    onSelectQuality: (VideoQuality) -> Unit,
-    onSelectSpeed: (PlaybackSpeed) -> Unit,
-    onSelectAudioPreset: (AudioTrackPreset) -> Unit,
-    onSelectMirror: (PlayerMirror) -> Unit,
-    onClearHistory: () -> Unit
+    onPlayRandomMovie: () -> Unit
 ) {
     val colors = CinemaTheme.colors
     val targetWidth by animateDpAsState(
@@ -869,18 +861,11 @@ private fun ExpandableTabletSidebar(
                 onOpenAccountSheet = onOpenAccountSheet,
                 onOpenUpdateSheet = onOpenUpdateSheet,
                 onOpenAppearanceSettings = onOpenAppearanceSettings,
-                onSelectAccentColor = onSelectAccentColor,
-                onToggleWinterMode = onToggleWinterMode,
+                onOpenAppSettings = onOpenAppSettings,
                 onOpenAiAdvisor = onOpenAiAdvisor,
-                onSelectRecommendationBasis = onSelectRecommendationBasis,
                 onOpenFavorites = onOpenFavorites,
                 onOpenWishlistImport = onOpenWishlistImport,
                 onPlayRandomMovie = onPlayRandomMovie,
-                onSelectQuality = onSelectQuality,
-                onSelectSpeed = onSelectSpeed,
-                onSelectAudioPreset = onSelectAudioPreset,
-                onSelectMirror = onSelectMirror,
-                onClearHistory = onClearHistory,
                 modifier = Modifier.width(targetWidth)
             )
         } else {
@@ -1201,18 +1186,11 @@ private fun PreviewCatalogShellSample() {
             onResumeMiniPlayer = {},
             onCloseMiniPlayer = {},
             onOpenAppearanceSettings = {},
-            onSelectAccentColor = {},
-            onToggleWinterMode = {},
+            onOpenAppSettings = {},
             onOpenAiAdvisor = {},
-            onSelectRecommendationBasis = {},
             onOpenFavorites = {},
             onOpenWishlistImport = {},
-            onPlayRandomMovie = {},
-            onSelectQuality = {},
-            onSelectSpeed = {},
-            onSelectAudioPreset = {},
-            onSelectMirror = {},
-            onClearHistory = {}
+            onPlayRandomMovie = {}
         ) { padding ->
             CatalogScreen(
                 uiState = sampleState,
@@ -1246,9 +1224,11 @@ fun PhoneAppearanceSettingsPreview() {
             ThemeAppearanceContent(
                 selectedTheme = AppThemePreset.MAUVE,
                 selectedAccent = AppAccentColor.MAUVE,
+                selectedBackground = AppBackgroundTint.THEME_DEFAULT,
                 isWinterModeEnabled = true,
                 onSelectTheme = {},
                 onSelectAccent = {},
+                onSelectBackground = {},
                 onToggleWinterMode = {},
                 onDone = {},
                 modifier = Modifier.padding(16.dp)
@@ -1315,18 +1295,11 @@ fun PhoneSideDrawerPreview() {
             onClose = {},
             onOpenAccountSheet = {},
             onOpenAppearanceSettings = {},
-            onSelectAccentColor = {},
-            onToggleWinterMode = {},
+            onOpenAppSettings = {},
             onOpenAiAdvisor = {},
-            onSelectRecommendationBasis = {},
             onOpenFavorites = {},
             onOpenWishlistImport = {},
             onPlayRandomMovie = {},
-            onSelectQuality = {},
-            onSelectSpeed = {},
-            onSelectAudioPreset = {},
-            onSelectMirror = {},
-            onClearHistory = {},
             modifier = Modifier.width(314.dp)
         )
     }

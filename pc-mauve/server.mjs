@@ -695,6 +695,194 @@ async function handleMovieDetails(kpId, title, year) {
   }
 }
 
+const liveRecsCache = new Map();
+const LIVE_RECS_TTL_MS = 10 * 60 * 1000;
+
+async function queryWikidataSimilarForSeed(seed) {
+  const kpId = String(seed?.kpId || "").trim();
+  if (!/^\d+$/.test(kpId)) return [];
+  const anchorTitle = String(seed?.title || "фильм").trim();
+  try {
+    const sparql = `
+      SELECT DISTINCT ?otherKp ?otherLabel ?relType ?year ?genreLabel WHERE {
+        ?src wdt:P2603 "${kpId}" .
+        {
+          ?src wdt:P57 ?dir .
+          ?other wdt:P57 ?dir .
+          BIND("director" AS ?relType)
+        } UNION {
+          ?src wdt:P179 ?series .
+          ?other wdt:P179 ?series .
+          BIND("franchise" AS ?relType)
+        } UNION {
+          ?src wdt:P161 ?actor .
+          ?src wdt:P136 ?g .
+          ?other wdt:P161 ?actor .
+          ?other wdt:P136 ?g .
+          BIND("cast" AS ?relType)
+        }
+        FILTER(?other != ?src)
+        ?other wdt:P2603 ?otherKp .
+        OPTIONAL { ?other wdt:P577 ?pubDate . BIND(YEAR(?pubDate) AS ?year) }
+        OPTIONAL { ?other wdt:P136 ?genre . }
+        SERVICE wikibase:label { bd:serviceParam wikibase:language "ru,en" . }
+      }
+      LIMIT 14
+    `;
+    const r = await fetch(
+      `https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(sparql)}`,
+      {
+        headers: {
+          "User-Agent": "MauveDesktop/1.4",
+          Accept: "application/sparql-results+json"
+        },
+        signal: AbortSignal.timeout(7000)
+      }
+    );
+    if (!r.ok) return [];
+    const json = await r.json();
+    const seen = new Set();
+    const out = [];
+    for (const b of json?.results?.bindings || []) {
+      const otherKp = String(b?.otherKp?.value || "").trim();
+      if (!/^\d+$/.test(otherKp) || otherKp === kpId || seen.has(otherKp)) continue;
+      const title = String(b?.otherLabel?.value || "").trim();
+      if (!title || /^Q\d+$/.test(title)) continue;
+      seen.add(otherKp);
+      const relType = String(b?.relType?.value || "");
+      const year = Number(b?.year?.value) || 0;
+      const rawGenre = String(b?.genreLabel?.value || "").trim();
+      const genreLabel = rawGenre && !/^Q\d+$/.test(rawGenre)
+        ? rawGenre.charAt(0).toUpperCase() + rawGenre.slice(1)
+        : "";
+      const seedGenres = Array.isArray(seed?.genres)
+        ? seed.genres.filter((g) => !/^(фильм|сериал|кино)$/i.test(String(g)))
+        : [];
+      const genres = [...new Set([genreLabel, ...seedGenres.slice(0, 2)].filter(Boolean))];
+      const reason =
+        relType === "director"
+          ? `Тот же режиссёр, что в «${anchorTitle}»`
+          : relType === "franchise"
+            ? `Из одной серии с «${anchorTitle}»`
+            : genreLabel
+              ? `Общие актёры с «${anchorTitle}» • ${genreLabel}`
+              : `Похоже на «${anchorTitle}»`;
+
+      out.push({
+        movie: {
+          kpId: otherKp,
+          title,
+          originalTitle: "",
+          year,
+          ratingKp: 0,
+          mediaType: seed?.mediaType === "SERIES" ? "SERIES" : "FILM",
+          genres: genres.length ? genres : [seed?.mediaType === "SERIES" ? "Сериал" : "Фильм"],
+          posterUrl: normalizePosterUrl("", otherKp),
+          synopsis: `Подобрано на основе «${anchorTitle}».`
+        },
+        reason
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+async function handleLiveRecommendations(seeds, excludeIds, refreshSalt = 0) {
+  if (!Array.isArray(seeds) || !seeds.length) {
+    return { candidates: [], reasonHints: {} };
+  }
+  const exclude = new Set((excludeIds || []).map(String));
+  const offset = refreshSalt > 0 && seeds.length > 1 ? refreshSalt % seeds.length : 0;
+  const rotated = [...seeds.slice(offset), ...seeds.slice(0, offset)];
+  const anchors = rotated.slice(0, 3);
+  const cacheKey = `${anchors.map((s) => s.kpId).join(",")}|${refreshSalt}`;
+  const cached = getCached(liveRecsCache, cacheKey, LIVE_RECS_TTL_MS);
+  if (cached) {
+    return {
+      candidates: cached.candidates.filter((m) => !exclude.has(String(m.kpId))),
+      reasonHints: cached.reasonHints
+    };
+  }
+
+  const byId = new Map();
+  const reasonHints = {};
+
+  // Pass 1: Wikidata semantic similarity for top 2 seeds
+  const wdBatches = await Promise.all(anchors.slice(0, 2).map((s) => queryWikidataSimilarForSeed(s)));
+  for (const batch of wdBatches) {
+    for (const { movie, reason } of batch) {
+      if (exclude.has(movie.kpId) || byId.has(movie.kpId)) continue;
+      byId.set(movie.kpId, movie);
+      reasonHints[movie.kpId] = reason;
+    }
+  }
+
+  // Pass 2: Kinopoisk Suggest V2 taste expansion
+  const generic = new Set(["фильм", "сериал", "кино"]);
+  const genreCounts = new Map();
+  for (const s of seeds) {
+    for (const g of s.genres || []) {
+      const k = String(g || "").trim();
+      if (!k || generic.has(k.toLowerCase())) continue;
+      genreCounts.set(k, (genreCounts.get(k) || 0) + 1);
+    }
+  }
+  const topGenres = [...genreCounts.entries()].sort((a, b) => b[1] - a[1]).map((e) => e[0]);
+  const pools = {
+    "фантастика": ["Прибытие", "Бегущий по лезвию", "Марсианин", "Матрица", "Из машины", "Грань будущего", "Солярис"],
+    "триллер": ["Семь", "Пленницы", "Исчезнувшая", "Зодиак", "Престиж", "Помни", "Старикам тут не место"],
+    "драма": ["Побег из Шоушенка", "Зеленая миля", "Одержимость", "Форрест Гамп", "Список Шиндлера", "Ла-Ла Ленд"],
+    "криминал": ["Криминальное чтиво", "Отступники", "Славные парни", "Большой куш", "Крёстный отец", "Волк с Уолл-стрит"],
+    "комедия": ["Отель Гранд Будапешт", "Джентльмены", "Мальчишник в Вегасе", "Мачо и ботан", "Типа крутые легавые"],
+    "аниме": ["Унесённые призраками", "Твоё имя", "Тетрадь смерти", "Стальной алхимик", "Ванпанчмен", "Ковбой Бибоп"],
+    "боевик": ["Джон Уик", "Безумный Макс", "Тёмный рыцарь", "Гладиатор", "Миссия невыполнима", "Казино Рояль"],
+    "детектив": ["Достать ножи", "Шерлок", "Настоящий детектив", "Остров проклятых", "Невидимый гость"],
+    "приключения": ["Властелин колец", "Пираты Карибского моря", "Индиана Джонс", "Аватар", "Хоббит"],
+    "ужасы": ["Сияние", "Прочь", "Реинкарнация", "Заклятие", "Тихое место"]
+  };
+
+  const queries = [];
+  const primaryAnchor = anchors[0];
+  topGenres.slice(0, 2).forEach((g, idx) => {
+    const pool = pools[g.toLowerCase()];
+    if (pool && pool.length) {
+      const q = pool[(refreshSalt + idx * 3) % pool.length];
+      queries.push({
+        q,
+        hint: primaryAnchor ? `Живой подбор по жанру ${g} • после «${primaryAnchor.title}»` : `Живой подбор в жанре ${g}`
+      });
+    }
+  });
+  if (!queries.length && primaryAnchor?.title) {
+    const w = String(primaryAnchor.title).split(/\s+/).find((x) => x.length >= 4);
+    if (w) queries.push({ q: w, hint: `Похоже на «${primaryAnchor.title}»` });
+  }
+
+  for (const item of queries.slice(0, 3)) {
+    try {
+      const results = await searchKinopoiskV2(item.q);
+      for (const m of results) {
+        if (exclude.has(m.kpId) || byId.has(m.kpId) || byId.size >= 24) continue;
+        const enrichedGenres = (m.genres?.length || 0) <= 1 && topGenres.length
+          ? [...new Set([...(m.genres || []), ...topGenres.slice(0, 2)])]
+          : m.genres;
+        byId.set(m.kpId, { ...m, genres: enrichedGenres });
+        reasonHints[m.kpId] = item.hint;
+      }
+    } catch {
+      // ignore transient error
+    }
+  }
+
+  const payload = { candidates: [...byId.values()], reasonHints };
+  if (payload.candidates.length) {
+    setCached(liveRecsCache, cacheKey, payload);
+  }
+  return payload;
+}
+
 const server = http.createServer(async (req, res) => {
   try {
     const reqUrl = new URL(req.url || "/", `http://127.0.0.1:${PORT}`);
@@ -772,6 +960,16 @@ const server = http.createServer(async (req, res) => {
       const title = reqUrl.searchParams.get("title") || "";
       const year = reqUrl.searchParams.get("year") || "";
       const result = await handleMovieDetails(kpId, title, year);
+      return sendJson(res, 200, result);
+    }
+
+    if (pathname === "/api/recommendations/live" && req.method === "POST") {
+      const body = JSON.parse((await readBody(req)).toString("utf-8") || "{}");
+      const result = await handleLiveRecommendations(
+        Array.isArray(body.seeds) ? body.seeds : [],
+        Array.isArray(body.excludeIds) ? body.excludeIds : [],
+        Number(body.refreshSalt) || 0
+      );
       return sendJson(res, 200, result);
     }
 

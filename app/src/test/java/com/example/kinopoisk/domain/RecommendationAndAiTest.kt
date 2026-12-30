@@ -133,4 +133,28 @@ class RecommendationAndAiTest {
         assertTrue(recs.none { it.movie.kpId == "4445150" })
         assertTrue(recs.first().movie.genres.contains("Фантастика"))
     }
+
+    @Test
+    fun integratesLiveCandidatesAndUsesLiveDirectorReason() {
+        val liveCandidate = com.example.kinopoisk.data.CatalogMovie(
+            kpId = "999001",
+            title = "Престиж",
+            year = 2006,
+            ratingKp = 8.5,
+            genres = listOf("Фантастика", "Триллер", "Драма")
+        )
+        val recs = RecommendationEngine.generateRecommendations(
+            basis = RecommendationBasis.WATCHED,
+            allMovies = CuratedKinopoiskCatalog,
+            watchedItems = listOf(WatchedItem(CuratedKinopoiskCatalog.first { it.kpId == "258687" })),
+            likedMovies = emptyList(),
+            favoriteMovies = emptyList(),
+            limit = 8,
+            liveCandidates = listOf(liveCandidate),
+            liveReasonHints = mapOf("999001" to "Тот же режиссёр, что в «Интерстеллар»")
+        )
+        val found = recs.firstOrNull { it.movie.kpId == "999001" }
+        assertNotNull(found)
+        assertTrue(found!!.reason.contains("режиссёр"))
+    }
 }

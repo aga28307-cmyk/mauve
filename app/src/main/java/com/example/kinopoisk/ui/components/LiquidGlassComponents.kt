@@ -590,12 +590,27 @@ object MauveSwipeTones {
     fun destructiveFg(colors: CinemaPalette): Color =
         if (colors.isDark) Color(0xFFFDF4F6) else Color(0xFFFFFFFF)
 
-    fun opaqueRowSurface(colors: CinemaPalette): Color = when (colors.preset) {
-        AppThemePreset.MAUVE -> Color(0xFF1A1317)
-        AppThemePreset.OBSIDIAN_GLASS -> Color(0xFF15151A)
-        AppThemePreset.TELEGRAM_NIGHT -> Color(0xFF161F29)
-        AppThemePreset.AMOLED_PURE -> Color(0xFF100D0F)
-        AppThemePreset.LIGHT_GLASS -> Color(0xFFFDFBFC)
+    fun opaqueRowSurface(colors: CinemaPalette): Color {
+        if (colors.backgroundTint != com.example.kinopoisk.ui.theme.AppBackgroundTint.THEME_DEFAULT) {
+            return if (colors.isDark) {
+                androidx.compose.ui.graphics.lerp(colors.canvas, colors.canvasAmbientTop, 0.28f)
+            } else {
+                Color(0xFFFDFBFC)
+            }
+        }
+        return when (colors.preset) {
+            AppThemePreset.MAUVE -> Color(0xFF1A1317)
+            AppThemePreset.OBSIDIAN_GLASS -> Color(0xFF15151A)
+            AppThemePreset.TELEGRAM_NIGHT -> Color(0xFF161F29)
+            AppThemePreset.AMOLED_PURE -> Color(0xFF100D0F)
+            AppThemePreset.LIGHT_GLASS -> Color(0xFFFDFBFC)
+            AppThemePreset.MIDNIGHT_FOREST -> Color(0xFF101D17)
+            AppThemePreset.VELVET_PLUM -> Color(0xFF1E0F17)
+            AppThemePreset.COFFEE_ESPRESSO -> Color(0xFF1B130F)
+            AppThemePreset.NORDIC_FROST -> Color(0xFF111C27)
+            AppThemePreset.WARM_PAPER -> Color(0xFFFFFCF7)
+            AppThemePreset.ROSE_QUARTZ_LIGHT -> Color(0xFFFFFFFF)
+        }
     }
 }
 

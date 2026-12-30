@@ -19,6 +19,7 @@ import com.example.kinopoisk.data.DetectedPlayerTrack
 import com.example.kinopoisk.data.PlaybackProgress
 import com.example.kinopoisk.data.PlaybackSpeed
 import com.example.kinopoisk.data.PlayerMirror
+import com.example.kinopoisk.data.PlayerSettingsState
 import com.example.kinopoisk.data.RecommendationBasis
 import com.example.kinopoisk.data.ScreenshotOcrService
 import com.example.kinopoisk.data.VideoQuality
@@ -41,6 +42,7 @@ import com.example.kinopoisk.data.update.UpdateSourceType
 import com.example.kinopoisk.domain.MediaType
 import com.example.kinopoisk.domain.WishlistTextParser
 import com.example.kinopoisk.ui.theme.AppAccentColor
+import com.example.kinopoisk.ui.theme.AppBackgroundTint
 import com.example.kinopoisk.ui.theme.AppThemePreset
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -78,7 +80,13 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
     private val geminiApiKeyPref = stringPreferencesKey("gemini_api_key_v1")
     private val themePresetKey = stringPreferencesKey("app_theme_preset_v1")
     private val accentColorKey = stringPreferencesKey("app_accent_color_v1")
+    private val backgroundTintKey = stringPreferencesKey("app_background_tint_v1")
     private val winterModeKey = booleanPreferencesKey("winter_mode_enabled_v1")
+    private val defaultQualityKey = stringPreferencesKey("default_video_quality_v1")
+    private val defaultAudioPresetKey = stringPreferencesKey("default_audio_preset_v1")
+    private val defaultCustomVoiceoverKey = stringPreferencesKey("default_custom_voiceover_v1")
+    private val defaultSpeedKey = stringPreferencesKey("default_playback_speed_v1")
+    private val defaultMirrorKey = stringPreferencesKey("default_player_mirror_v1")
     private val updateSourceKey = stringPreferencesKey("app_update_source_v1")
     private val updateGithubRepoKey = stringPreferencesKey("app_update_github_repo_v1")
     private val updateCustomUrlKey = stringPreferencesKey("app_update_custom_url_v1")
@@ -109,6 +117,8 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
 
     private var onlineSearchJob: Job? = null
     private var updateDownloadJob: Job? = null
+    private var liveRecommendationsJob: Job? = null
+    private var lastLiveRecSeedSignature: String = ""
     private val searchingWishlistIds = MutableStateFlow<Set<String>>(emptySet())
     private var lastPersistedProgressSeconds: MutableMap<String, Long> = mutableMapOf()
 
@@ -166,6 +176,7 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
                         userRatings = ratings
                     )
                 }
+                scheduleLiveRecommendationsRefresh(forceRotate = false)
             }
         }
 
@@ -213,7 +224,23 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
                     val savedAccentColor = prefs[accentColorKey]?.let {
                         runCatching { AppAccentColor.valueOf(it) }.getOrNull()
                     } ?: AppAccentColor.MAUVE
+                    val savedBackgroundTint = prefs[backgroundTintKey]?.let {
+                        runCatching { AppBackgroundTint.valueOf(it) }.getOrNull()
+                    } ?: AppBackgroundTint.THEME_DEFAULT
                     val savedWinterMode = prefs[winterModeKey] ?: true
+                    val savedQuality = prefs[defaultQualityKey]?.let {
+                        runCatching { VideoQuality.valueOf(it) }.getOrNull()
+                    } ?: VideoQuality.AUTO
+                    val savedAudioPreset = prefs[defaultAudioPresetKey]?.let {
+                        runCatching { AudioTrackPreset.valueOf(it) }.getOrNull()
+                    } ?: AudioTrackPreset.AUTO
+                    val savedCustomVoiceover = prefs[defaultCustomVoiceoverKey].orEmpty()
+                    val savedSpeed = prefs[defaultSpeedKey]?.let {
+                        runCatching { PlaybackSpeed.valueOf(it) }.getOrNull()
+                    } ?: PlaybackSpeed.X1_0
+                    val savedMirror = prefs[defaultMirrorKey]?.let {
+                        runCatching { PlayerMirror.valueOf(it) }.getOrNull()
+                    } ?: PlayerMirror.KINOKINO_RED
                     val savedUpdateSource = prefs[updateSourceKey]?.let {
                         runCatching { UpdateSourceType.valueOf(it) }.getOrNull()
                     } ?: UpdateSourceType.AUTO
@@ -253,11 +280,19 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
                     KinopoiskUiState(
                         themePreset = savedThemePreset,
                         accentColor = savedAccentColor,
+                        backgroundTint = savedBackgroundTint,
                         isWinterModeEnabled = savedWinterMode,
                         showOnboarding = !onboardingDone,
                         recommendationBasis = savedBasis,
                         selectedAiModel = savedAiModel,
                         geminiApiKey = savedGeminiKey,
+                        activePlayerMirror = savedMirror,
+                        playerSettings = PlayerSettingsState(
+                            quality = savedQuality,
+                            speed = savedSpeed,
+                            audioPreset = savedAudioPreset,
+                            customVoiceover = savedCustomVoiceover
+                        ),
                         appUpdate = AppUpdateState(
                             sourceType = savedUpdateSource,
                             githubRepo = savedGithubRepo,
@@ -272,16 +307,25 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
                     it.copy(
                         themePreset = loaded.themePreset,
                         accentColor = loaded.accentColor,
+                        backgroundTint = loaded.backgroundTint,
                         isWinterModeEnabled = loaded.isWinterModeEnabled,
                         showOnboarding = loaded.showOnboarding,
                         recommendationBasis = loaded.recommendationBasis,
                         selectedAiModel = loaded.selectedAiModel,
                         geminiApiKey = loaded.geminiApiKey,
+                        activePlayerMirror = loaded.activePlayerMirror,
+                        playerSettings = it.playerSettings.copy(
+                            quality = loaded.playerSettings.quality,
+                            speed = loaded.playerSettings.speed,
+                            audioPreset = loaded.playerSettings.audioPreset,
+                            customVoiceover = loaded.playerSettings.customVoiceover
+                        ),
                         appUpdate = loaded.appUpdate
                     )
                 }
 
                 syncRepository.attachSessionIfSignedIn()
+                scheduleLiveRecommendationsRefresh(forceRotate = false)
                 if (loaded.appUpdate.autoCheckOnLaunch) {
                     checkForAppUpdates(silent = true)
                 }
@@ -786,6 +830,10 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.update { it.copy(isAppearanceSheetOpen = open) }
     }
 
+    fun setAppSettingsSheetOpen(open: Boolean) {
+        _uiState.update { it.copy(isAppSettingsSheetOpen = open) }
+    }
+
     fun setThemePreset(preset: AppThemePreset, applyRecommendedAccent: Boolean = false) {
         val nextAccent = if (applyRecommendedAccent) preset.recommendedAccent else _uiState.value.accentColor
         _uiState.update {
@@ -812,6 +860,17 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
             runCatching {
                 getApplication<Application>().kinoDataStore.edit { prefs ->
                     prefs[accentColorKey] = accent.name
+                }
+            }
+        }
+    }
+
+    fun setBackgroundTint(tint: AppBackgroundTint) {
+        _uiState.update { it.copy(backgroundTint = tint) }
+        viewModelScope.launch {
+            runCatching {
+                getApplication<Application>().kinoDataStore.edit { prefs ->
+                    prefs[backgroundTintKey] = tint.name
                 }
             }
         }
@@ -911,6 +970,98 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             }
         }
+        scheduleLiveRecommendationsRefresh(forceRotate = false)
+    }
+
+    fun refreshLiveRecommendations(forceRotate: Boolean = true) {
+        scheduleLiveRecommendationsRefresh(forceRotate = forceRotate)
+    }
+
+    private fun scheduleLiveRecommendationsRefresh(forceRotate: Boolean) {
+        val state = _uiState.value
+        val seeds = computeCurrentRecommendationSeeds(state)
+        if (seeds.isEmpty()) {
+            liveRecommendationsJob?.cancel()
+            lastLiveRecSeedSignature = ""
+            if (state.liveRecommendationCandidates.isNotEmpty() || state.isLoadingLiveRecommendations) {
+                _uiState.update {
+                    it.copy(
+                        liveRecommendationCandidates = emptyList(),
+                        liveRecommendationReasons = emptyMap(),
+                        isLoadingLiveRecommendations = false
+                    )
+                }
+            }
+            return
+        }
+
+        val nextSalt = if (forceRotate) state.recommendationRefreshSeed + 1 else state.recommendationRefreshSeed
+        val signature = "${state.recommendationBasis.name}|${seeds.take(5).joinToString(",") { it.kpId }}|$nextSalt"
+        if (!forceRotate && signature == lastLiveRecSeedSignature && state.liveRecommendationCandidates.isNotEmpty()) {
+            return
+        }
+        lastLiveRecSeedSignature = signature
+
+        liveRecommendationsJob?.cancel()
+        liveRecommendationsJob = viewModelScope.launch {
+            if (!forceRotate) delay(280L)
+            _uiState.update {
+                it.copy(
+                    isLoadingLiveRecommendations = true,
+                    recommendationRefreshSeed = nextSalt
+                )
+            }
+            val current = _uiState.value
+            val excludeIds = buildSet {
+                current.watchedItems.forEach { add(it.movie.kpId) }
+                current.likedMovies.forEach { add(it.kpId) }
+                current.favoriteMovies.forEach { add(it.kpId) }
+                current.userRatings.filterValues { it in 1..4 }.keys.forEach { add(it) }
+            }
+            val payload = catalogRepository.fetchLiveRecommendationCandidates(
+                seeds = seeds,
+                excludeIds = excludeIds,
+                refreshSalt = nextSalt
+            )
+            _uiState.update { cur ->
+                cur.copy(
+                    liveRecommendationCandidates = payload.candidates.ifEmpty { cur.liveRecommendationCandidates },
+                    liveRecommendationReasons = if (payload.reasonHints.isNotEmpty()) {
+                        cur.liveRecommendationReasons + payload.reasonHints
+                    } else {
+                        cur.liveRecommendationReasons
+                    },
+                    isLoadingLiveRecommendations = false
+                )
+            }
+        }
+    }
+
+    private fun computeCurrentRecommendationSeeds(state: KinopoiskUiState): List<CatalogMovie> {
+        val movieById = buildMap {
+            state.allCatalogMovies.forEach { put(it.kpId, it) }
+            state.watchedItems.forEach { put(it.movie.kpId, it.movie) }
+            state.likedMovies.forEach { put(it.kpId, it) }
+            state.favoriteMovies.forEach { put(it.kpId, it) }
+        }
+        val highRated = state.userRatings
+            .filterValues { it >= 8 }
+            .entries
+            .sortedByDescending { it.value }
+            .mapNotNull { movieById[it.key] }
+        val base = when (state.recommendationBasis) {
+            RecommendationBasis.WATCHED -> state.watchedItems.map { it.movie }
+            RecommendationBasis.LIKED -> {
+                val combined = LinkedHashMap<String, CatalogMovie>()
+                state.likedMovies.forEach { combined[it.kpId] = it }
+                state.favoriteMovies.forEach { combined.putIfAbsent(it.kpId, it) }
+                combined.values.toList()
+            }
+        }
+        val merged = LinkedHashMap<String, CatalogMovie>()
+        highRated.forEach { merged[it.kpId] = it }
+        base.forEach { merged.putIfAbsent(it.kpId, it) }
+        return merged.values.toList()
     }
 
     fun toggleLikedMovie(movie: CatalogMovie) {
@@ -1257,6 +1408,7 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
         val state = _uiState.value
         val found = state.enrichedMovieDetails[kpId]
             ?: state.activePlayerMovie?.takeIf { it.kpId == kpId }
+            ?: state.liveRecommendationCandidates.firstOrNull { it.kpId == kpId }
             ?: state.aiResult?.recommendations?.map { it.movie }?.firstOrNull { it.kpId == kpId }
             ?: state.onlineSearchResults.firstOrNull { it.kpId == kpId }
             ?: state.wishlistItems.mapNotNull { it.matchedMovie }.firstOrNull { it.kpId == kpId }
@@ -1301,17 +1453,32 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
                 )
             )
         }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                getApplication<Application>().kinoDataStore.edit { it[defaultMirrorKey] = mirror.name }
+            }
+        }
     }
 
     fun selectVideoQuality(quality: VideoQuality) {
         _uiState.update {
             it.copy(playerSettings = it.playerSettings.copy(quality = quality))
         }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                getApplication<Application>().kinoDataStore.edit { it[defaultQualityKey] = quality.name }
+            }
+        }
     }
 
     fun selectPlaybackSpeed(speed: PlaybackSpeed) {
         _uiState.update {
             it.copy(playerSettings = it.playerSettings.copy(speed = speed))
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                getApplication<Application>().kinoDataStore.edit { it[defaultSpeedKey] = speed.name }
+            }
         }
     }
 
@@ -1323,6 +1490,28 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
                     selectedTrackIndex = null
                 )
             )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                getApplication<Application>().kinoDataStore.edit { it[defaultAudioPresetKey] = preset.name }
+            }
+        }
+    }
+
+    fun setCustomVoiceover(voiceover: String) {
+        val clean = voiceover.take(48)
+        _uiState.update {
+            it.copy(
+                playerSettings = it.playerSettings.copy(
+                    customVoiceover = clean,
+                    selectedTrackIndex = null
+                )
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                getApplication<Application>().kinoDataStore.edit { it[defaultCustomVoiceoverKey] = clean }
+            }
         }
     }
 

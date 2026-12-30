@@ -32,10 +32,11 @@ object CinemaTheme {
 fun KinopoiskTheme(
     themePreset: AppThemePreset = AppThemePreset.MAUVE,
     accentColor: AppAccentColor = AppAccentColor.MAUVE,
+    backgroundTint: AppBackgroundTint = AppBackgroundTint.THEME_DEFAULT,
     content: @Composable () -> Unit
 ) {
-    val palette = remember(themePreset, accentColor) {
-        resolveCinemaPalette(themePreset, accentColor)
+    val palette = remember(themePreset, accentColor, backgroundTint) {
+        resolveCinemaPalette(themePreset, accentColor, backgroundTint)
     }
 
     val colorScheme = remember(palette) {

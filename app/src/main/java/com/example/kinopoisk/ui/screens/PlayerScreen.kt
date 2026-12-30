@@ -1519,13 +1519,23 @@ private fun EmbeddedCinemaPlayerView(
         wv.evaluateJavascript(buildSelectTrackIndexJs(idx), null)
     }
 
-    // Apply audio preset keywords when no explicit track index is forced
-    LaunchedEffect(playerSettings.audioPreset, webViewRef) {
-        if (playerSettings.selectedTrackIndex != null || playerSettings.audioPreset == AudioTrackPreset.AUTO) {
+    // Apply default audio preset / custom voiceover automatically once player tracks appear
+    var autoAppliedAudioSignature by remember(loadSignature) { mutableStateOf("") }
+    LaunchedEffect(
+        playerSettings.audioPreset,
+        playerSettings.customVoiceover,
+        playerSettings.detectedTracks.size,
+        webViewRef
+    ) {
+        val keywords = playerSettings.effectiveAudioKeywords
+        if (playerSettings.selectedTrackIndex != null || keywords.isEmpty()) {
             return@LaunchedEffect
         }
         val wv = webViewRef ?: return@LaunchedEffect
-        wv.evaluateJavascript(buildSelectPresetJs(playerSettings.audioPreset.keywords), null)
+        val sig = "$loadSignature|${keywords.joinToString(",")}|${playerSettings.detectedTracks.size > 0}"
+        if (sig == autoAppliedAudioSignature) return@LaunchedEffect
+        autoAppliedAudioSignature = sig
+        wv.evaluateJavascript(buildSelectPresetJs(keywords), null)
     }
 
     DisposableEffect(Unit) {
@@ -1688,13 +1698,18 @@ private fun EmbeddedCinemaPlayerView(
                                 wv.evaluateJavascript(INSTALL_PLAYER_BRIDGE_JS, null)
                                 wv.evaluateJavascript(buildApplySpeedJs(latestSettings.speed.rate), null)
                                 if (latestSettings.quality != VideoQuality.AUTO) {
-                                    wv.evaluateJavascript(
-                                        buildApplyQualityJs(
-                                            latestSettings.quality.shortLabel,
-                                            latestSettings.quality.resolutionHint
-                                        ),
-                                        null
+                                    val qualityJs = buildApplyQualityJs(
+                                        latestSettings.quality.shortLabel,
+                                        latestSettings.quality.resolutionHint
                                     )
+                                    wv.evaluateJavascript(qualityJs, null)
+                                    mainHandler.postDelayed({ wv.evaluateJavascript(qualityJs, null) }, 1400L)
+                                }
+                                val voiceKeywords = latestSettings.effectiveAudioKeywords
+                                if (latestSettings.selectedTrackIndex == null && voiceKeywords.isNotEmpty()) {
+                                    val presetJs = buildSelectPresetJs(voiceKeywords)
+                                    mainHandler.postDelayed({ wv.evaluateJavascript(presetJs, null) }, 1100L)
+                                    mainHandler.postDelayed({ wv.evaluateJavascript(presetJs, null) }, 2600L)
                                 }
                             }
                         }
@@ -2192,11 +2207,13 @@ private fun buildApplyQualityJs(shortLabel: String, resolutionHint: Int?): Strin
       localStorage.setItem('pljsquality', '$safeLabel');
       localStorage.setItem('quality', '$resStr');
       localStorage.setItem('videoQuality', '$safeLabel');
+      localStorage.setItem('kodik_quality', '$resStr');
+      localStorage.setItem('alloha_quality', '$resStr');
     } catch (e) {}
     var frames = document.querySelectorAll('iframe');
     for (var j = 0; j < frames.length; j++) {
       try {
-        frames[j].contentWindow.postMessage({ api: 'quality', set: '$safeLabel', quality: '$resStr' }, '*');
+        frames[j].contentWindow.postMessage({ api: 'quality', set: '$safeLabel', quality: '$resStr', event: 'setQuality', value: '$resStr' }, '*');
       } catch (e) {}
     }
   } catch (e) {}
