@@ -1,10 +1,9 @@
 <#
 .SYNOPSIS
   Builds the iOS 9 Mauve .deb (WSL + Theos) and publishes the Cydia repo to the
-  `cydia` branch of GitHub. iPad adds the source through jsDelivr (its TLS chain
-  ends in USERTrust RSA, which iOS 9 trusts - unlike GitHub's Let's Encrypt/ISRG X1):
+  `cydia` branch of GitHub Pages (clean URL without `@` for legacy Cydia APT):
 
-    https://cdn.jsdelivr.net/gh/aga28307-cmyk/mauve@cydia/
+    https://aga28307-cmyk.github.io/mauve/
 
 .PARAMETER SkipBuild
   Publish the existing ios9-mauve/repo without rebuilding.
@@ -72,5 +71,7 @@ if ($packages -notmatch [regex]::Escape($deb.Name)) { Write-Warning "CDN still s
 Write-Host ($packages -split "`n" | Select-String "^(Package|Version|Filename):" | Out-String)
 
 Write-Host ""
-Write-Host "Cydia source for iPad:" -ForegroundColor Green
-Write-Host "  $cdnBase/" -ForegroundColor Green
+Write-Host "Cydia source for iPad (GitHub Pages - recommended, use https://):" -ForegroundColor Green
+Write-Host "  https://aga28307-cmyk.github.io/mauve/" -ForegroundColor Green
+Write-Host "Fallback CDN mirror:" -ForegroundColor DarkGray
+Write-Host "  $cdnBase/" -ForegroundColor DarkGray
