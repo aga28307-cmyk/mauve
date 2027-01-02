@@ -1,6 +1,6 @@
 Package: com.alex.mauve
 Name: Mauve Cinema
-Version: 1.8.0
+Version: 1.8.1
 Architecture: iphoneos-arm
 Description: Автономный кинотеатр Mauve для iPad (iOS 9)
 Maintainer: Alex

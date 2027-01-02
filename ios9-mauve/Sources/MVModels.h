@@ -34,6 +34,7 @@
 @property (nonatomic, copy) NSString *type;
 @property (nonatomic, copy) NSString *label;
 @property (nonatomic, copy) NSString *url;
+@property (nonatomic, copy) NSString *referer;
 @end
 
 @interface MVSources : NSObject

@@ -4,6 +4,7 @@
 #import "MVSourcesService.h"
 #import "MVImageLoader.h"
 #import "MVPlayerViewController.h"
+#import "MVWebPlayerViewController.h"
 
 @interface MVTitleViewController () <UITableViewDataSource, UITableViewDelegate>
 @property (nonatomic, strong) MVMovie *movie;
@@ -364,14 +365,23 @@
     NSMutableArray<UIButton *> *buttons = [NSMutableArray array];
     BOOL isMovieReady = (!self.loadingSources && [self.sources.kind isEqualToString:@"movie"] && self.sources.movieRawHls.length > 0);
     BOOL isSeriesReady = (!self.loadingSources && [self.sources.kind isEqualToString:@"series"] && self.sources.seasons.count > 0);
+    BOOL hasWebFallbacks = (!self.loadingSources && self.sources.fallbacks.count > 0);
+
+    // Primary Web Player (Turbo / Alloha) — avoids Collaps 5-minute liftapp.ink stub!
+    if (hasWebFallbacks) {
+        MVFallbackLink *firstFb = self.sources.fallbacks.firstObject;
+        NSString *webName = firstFb.label.length > 0 ? firstFb.label : (firstFb.type.length > 0 ? firstFb.type : @"Веб-плеер");
+        NSString *webTitle = [NSString stringWithFormat:@"▶ Смотреть (%@)", webName];
+        [buttons addObject:[self makeButtonWithTitle:webTitle primary:YES target:self action:@selector(openWebPlayerTapped)]];
+    }
 
     if (isMovieReady) {
         MVProgress *prog = [[MVStore shared] progressForKpId:self.movie.kpId season:0 episode:@"0"];
         BOOL canResume = (prog && prog.position > 10.0 && !prog.watched);
         NSString *playTitle = canResume
-            ? [NSString stringWithFormat:@"▶ Продолжить с %@", [MVStore formatTime:prog.position]]
-            : @"▶ Смотреть";
-        [buttons addObject:[self makeButtonWithTitle:playTitle primary:YES target:self action:@selector(playMovieTapped)]];
+            ? [NSString stringWithFormat:@"▶ AVPlayer с %@", [MVStore formatTime:prog.position]]
+            : @"▶ AVPlayer (HLS)";
+        [buttons addObject:[self makeButtonWithTitle:playTitle primary:!hasWebFallbacks target:self action:@selector(playMovieTapped)]];
         if (canResume) {
             [buttons addObject:[self makeButtonWithTitle:@"С начала" primary:NO target:self action:@selector(playMovieFromStartTapped)]];
         }
@@ -381,7 +391,7 @@
             NSString *contTitle = latest.watched
                 ? [NSString stringWithFormat:@"▶ Продолжить (С%ld)", (long)latest.season]
                 : [NSString stringWithFormat:@"▶ Продолжить С%ld Е%@ (%@)", (long)latest.season, latest.episode, [MVStore formatTime:latest.position]];
-            [buttons addObject:[self makeButtonWithTitle:contTitle primary:YES target:self action:@selector(continueSeriesTapped)]];
+            [buttons addObject:[self makeButtonWithTitle:contTitle primary:!hasWebFallbacks target:self action:@selector(continueSeriesTapped)]];
         }
     }
 
@@ -443,6 +453,14 @@
 
 - (void)refreshTapped {
     [self loadSourcesRefresh:YES];
+}
+
+- (void)openWebPlayerTapped {
+    if (self.sources.fallbacks.count == 0) return;
+    MVWebPlayerViewController *webVC = [[MVWebPlayerViewController alloc] initWithMovie:self.movie
+                                                                              fallbacks:self.sources.fallbacks
+                                                                           initialIndex:0];
+    [self presentViewController:webVC animated:YES completion:nil];
 }
 
 - (void)sendToPcTapped {

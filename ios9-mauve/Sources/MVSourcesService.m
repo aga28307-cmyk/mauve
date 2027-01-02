@@ -246,12 +246,30 @@ static const NSTimeInterval kMVMirrorCacheTTL = 30.0 * 60.0;
             link.type = type;
             link.label = label;
             link.url = url;
+            link.referer = [origin stringByAppendingString:@"/"];
 
             if ([type isEqualToString:@"COLLAPS"]) {
                 [collapsItems addObject:link];
             } else {
                 [fallbacks addObject:link];
             }
+        }
+
+        // Prioritize iOS 9 ES5-compatible Turbo first, then Alloha, Kodik, and Collaps Web as fallback
+        [fallbacks sortUsingComparator:^NSComparisonResult(MVFallbackLink *a, MVFallbackLink *b) {
+            NSArray<NSString *> *order = @[@"TURBO", @"ALLOHA", @"KODIK", @"HDVB", @"VIDEOCDN"];
+            NSUInteger ia = [order indexOfObject:a.type ?: @""];
+            NSUInteger ib = [order indexOfObject:b.type ?: @""];
+            if (ia == ib) return NSOrderedSame;
+            return (ia < ib) ? NSOrderedAscending : NSOrderedDescending;
+        }];
+        for (MVFallbackLink *col in collapsItems) {
+            MVFallbackLink *webCol = [[MVFallbackLink alloc] init];
+            webCol.type = @"COLLAPS_WEB";
+            webCol.label = @"Collaps (Веб)";
+            webCol.url = col.url;
+            webCol.referer = col.referer;
+            [fallbacks addObject:webCol];
         }
 
         if (collapsItems.count == 0 && fallbacks.count == 0) {
