@@ -1098,14 +1098,13 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
             .entries
             .sortedByDescending { it.value }
             .mapNotNull { movieById[it.key] }
+        val likedAndFav = LinkedHashMap<String, CatalogMovie>().apply {
+            state.likedMovies.forEach { put(it.kpId, it) }
+            state.favoriteMovies.forEach { putIfAbsent(it.kpId, it) }
+        }.values.toList()
         val base = when (state.recommendationBasis) {
-            RecommendationBasis.WATCHED -> state.watchedItems.map { it.movie }
-            RecommendationBasis.LIKED -> {
-                val combined = LinkedHashMap<String, CatalogMovie>()
-                state.likedMovies.forEach { combined[it.kpId] = it }
-                state.favoriteMovies.forEach { combined.putIfAbsent(it.kpId, it) }
-                combined.values.toList()
-            }
+            RecommendationBasis.WATCHED -> state.watchedItems.map { it.movie }.ifEmpty { likedAndFav }
+            RecommendationBasis.LIKED -> likedAndFav.ifEmpty { state.watchedItems.map { it.movie } }
         }
         val merged = LinkedHashMap<String, CatalogMovie>()
         highRated.forEach { merged[it.kpId] = it }

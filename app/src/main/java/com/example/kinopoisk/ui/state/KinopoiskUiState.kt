@@ -131,11 +131,21 @@ data class KinopoiskUiState(
             likedMovies = likedMovies,
             favoriteMovies = favoriteMovies,
             userRatings = userRatings,
-            limit = 10,
+            limit = 12,
             liveCandidates = liveRecommendationCandidates,
             liveReasonHints = liveRecommendationReasons,
             refreshSeed = recommendationRefreshSeed
         )
+
+    val heroSpotlightMovies: List<CatalogMovie>
+        get() {
+            val out = LinkedHashMap<String, CatalogMovie>()
+            // Prioritize top personalized discoveries + featured flagship cinema hits
+            personalizedRecommendations.take(2).forEach { out[it.movie.kpId] = it.movie }
+            allCatalogMovies.filter { it.isFeatured }.forEach { out.putIfAbsent(it.kpId, it) }
+            allCatalogMovies.sortedByDescending { it.ratingKp }.take(5).forEach { out.putIfAbsent(it.kpId, it) }
+            return out.values.take(5).toList()
+        }
 }
 
 val DefaultSampleWishlist: List<WishlistItem> = emptyList()

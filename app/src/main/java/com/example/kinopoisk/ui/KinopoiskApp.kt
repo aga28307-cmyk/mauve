@@ -336,7 +336,8 @@ fun KinopoiskApp(
                                         onSelectFilter = viewModel::selectCatalogFilter,
                                         onPlayMovie = ::openMovieDetail,
                                         onResumeMovie = { openMovieInPlayer(it, resumeImmediately = true) },
-                                        onToggleFavoriteMovie = viewModel::toggleFavoriteMovie
+                                        onToggleFavoriteMovie = viewModel::toggleFavoriteMovie,
+                                        onToggleLikedMovie = viewModel::toggleLikedMovie
                                     )
                                 }
 

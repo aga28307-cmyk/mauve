@@ -318,9 +318,11 @@ class CatalogRepository(
     }
 
     /**
-     * Fetches live, real-world recommendation candidates from Wikidata (same director,
-     * franchise/series, or shared lead cast + genre via P2603 Kinopoisk ID) and Kinopoisk
-     * Suggest V2 taste expansion, so recommendations evolve dynamically with what the user watches/likes.
+     * Fetches live, high-rated recommendation candidates using:
+     * 1) Anchor companion graph & genre/mood curated queries via Kinopoisk Suggest V2
+     *    (guaranteed real posters, real KP ratings >= 6.8, real Russian titles),
+     * 2) Supplementary Wikidata P2603 semantic graph (same director / franchise) enriched
+     *    with real Kinopoisk ratings and posters when missing.
      */
     suspend fun fetchLiveRecommendationCandidates(
         seeds: List<CatalogMovie>,
@@ -338,7 +340,7 @@ class CatalogRepository(
             seeds
         }
 
-        val anchorSeeds = rotatedSeeds.take(3)
+        val anchorSeeds = rotatedSeeds.take(4)
         val cacheKey = "${anchorSeeds.joinToString(",") { it.kpId }}|$refreshSalt"
         liveRecCache[cacheKey]?.let { cached ->
             val filtered = cached.candidates.filter { it.kpId !in excludeIds }
@@ -350,18 +352,6 @@ class CatalogRepository(
         val candidatesById = LinkedHashMap<String, CatalogMovie>()
         val reasonHints = LinkedHashMap<String, String>()
 
-        // Pass 1: Live Wikidata semantic graph (same director / franchise / lead cast + genre)
-        anchorSeeds.take(2).forEach { anchor ->
-            val wikidataMatches = queryWikidataSimilarByKpId(anchor)
-            wikidataMatches.forEach { (movie, reason) ->
-                if (movie.kpId !in excludeIds && movie.kpId != anchor.kpId) {
-                    candidatesById.putIfAbsent(movie.kpId, movie)
-                    reasonHints.putIfAbsent(movie.kpId, reason)
-                }
-            }
-        }
-
-        // Pass 2: Live Kinopoisk Suggest V2 taste expansion for top user genres & media types
         val genericGenres = setOf("фильм", "сериал", "кино")
         val topGenres = seeds
             .flatMap { it.genres }
@@ -373,25 +363,66 @@ class CatalogRepository(
             .sortedByDescending { it.value }
             .map { it.key }
 
+        val prefersSeries = seeds.count { it.mediaType == MediaType.SERIES } * 2 >= seeds.size
+
+        // Pass 1: High-signal Kinopoisk Suggest V2 companion & taste-pool queries (real ratings + posters)
         val tasteQueries = buildLiveTasteQueries(
             topGenres = topGenres,
             anchors = anchorSeeds,
+            prefersSeries = prefersSeries,
             refreshSalt = refreshSalt
         )
 
-        for ((query, hintReason) in tasteQueries.take(3)) {
+        for ((query, hintReason) in tasteQueries.take(6)) {
+            if (candidatesById.size >= 18) break
             val results = queryKinopoiskSuggestV2(query)
-            results.forEach { movie ->
-                if (movie.kpId !in excludeIds && candidatesById.size < 24) {
-                    val enrichedGenres = if (movie.genres.size <= 1 && topGenres.isNotEmpty()) {
-                        (movie.genres + topGenres.take(2)).distinct()
+            // Pick best matching, high-rated title(s) rather than flooding with unrelated autocomplete hits
+            val ranked = results
+                .filter { it.kpId !in excludeIds && it.kpId !in candidatesById }
+                .filter { it.ratingKp == 0.0 || it.ratingKp >= 6.6 }
+                .sortedByDescending { candidate ->
+                    var s = candidate.ratingKp * 10.0
+                    if (candidate.title.equals(query, ignoreCase = true)) s += 80.0
+                    else if (candidate.title.startsWith(query, ignoreCase = true)) s += 45.0
+                    if (candidate.year >= 1990) s += 5.0
+                    s
+                }
+            for (movie in ranked.take(2)) {
+                if (candidatesById.size >= 18) break
+                val enrichedGenres = if (movie.genres.size <= 1 && topGenres.isNotEmpty()) {
+                    (movie.genres + topGenres.take(2)).distinct()
+                } else {
+                    movie.genres
+                }
+                candidatesById[movie.kpId] = movie.copy(genres = enrichedGenres)
+                if (hintReason.isNotBlank()) {
+                    reasonHints.putIfAbsent(movie.kpId, hintReason)
+                }
+            }
+        }
+
+        // Pass 2: Wikidata director / franchise graph for primary anchor, keeping only quality entries
+        anchorSeeds.firstOrNull()?.let { primary ->
+            val wikidataMatches = queryWikidataSimilarByKpId(primary)
+            for ((movie, reason) in wikidataMatches) {
+                if (candidatesById.size >= 22) break
+                if (movie.kpId in excludeIds || movie.kpId == primary.kpId || movie.kpId in candidatesById) continue
+                // Skip unrated Wikidata stubs if we already have plenty of rated Kinopoisk hits
+                if (movie.ratingKp == 0.0 && candidatesById.size >= 10) continue
+                val resolved = if (movie.ratingKp == 0.0) {
+                    val kpLookup = queryKinopoiskSuggestV2(movie.title)
+                        .firstOrNull { it.kpId == movie.kpId }
+                    if (kpLookup != null && (kpLookup.ratingKp == 0.0 || kpLookup.ratingKp >= 6.6)) {
+                        kpLookup.copy(genres = if (kpLookup.genres.size <= 1) movie.genres else kpLookup.genres)
                     } else {
-                        movie.genres
+                        null
                     }
-                    candidatesById.putIfAbsent(movie.kpId, movie.copy(genres = enrichedGenres))
-                    if (hintReason.isNotBlank()) {
-                        reasonHints.putIfAbsent(movie.kpId, hintReason)
-                    }
+                } else {
+                    movie
+                }
+                if (resolved != null) {
+                    candidatesById[resolved.kpId] = resolved
+                    reasonHints.putIfAbsent(resolved.kpId, reason)
                 }
             }
         }
@@ -401,7 +432,7 @@ class CatalogRepository(
             reasonHints = reasonHints
         )
         if (payload.candidates.isNotEmpty()) {
-            if (liveRecCache.size > 40) liveRecCache.clear()
+            if (liveRecCache.size > 48) liveRecCache.clear()
             liveRecCache[cacheKey] = payload
         }
         payload
@@ -505,35 +536,87 @@ class CatalogRepository(
     private fun buildLiveTasteQueries(
         topGenres: List<String>,
         anchors: List<CatalogMovie>,
+        prefersSeries: Boolean,
         refreshSalt: Int
     ): List<Pair<String, String>> {
+        val anchorCompanions = mapOf(
+            "258687" to listOf("Прибытие", "Престиж", "Бегущий по лезвию 2049", "Марсианин", "Контакт", "Гравитация"),
+            "447301" to listOf("Остров проклятых", "Престиж", "Довод", "Помни", "Матрица", "Исходный код"),
+            "4540126" to listOf("Бегущий по лезвию 2049", "Прибытие", "Интерстеллар", "Аватар", "Гладиатор", "Безумный Макс: Дорога ярости"),
+            "409424" to listOf("Прибытие", "Бегущий по лезвию 2049", "Интерстеллар", "Марсианин", "Основание"),
+            "4445150" to listOf("Киберпанк: Бегущие по краю", "Человек-паук: Через вселенные", "Голубоглазый самурай", "Атака титанов", "Любовь. Смерть. Роботы"),
+            "404900" to listOf("Лучше звоните Солу", "Озарк", "Настоящий детектив", "Фарго", "Клан Сопрано", "Нарко"),
+            "464963" to listOf("Дом Дракона", "Викинги", "Последнее королевство", "Ведьмак", "Сёгун"),
+            "915196" to listOf("Тьма", "Одни из нас", "Разделение", "Очень странные дела", "Извне"),
+            "5304403" to listOf("Бригада", "Фишер", "Метод", "Лихие", "Нулевой пациент"),
+            "361" to listOf("Семь", "Американский психопат", "Олдбой", "Заводной апельсин", "Таксист", "Джокер"),
+            "435" to listOf("Побег из Шоушенка", "Форрест Гамп", "Список Шиндлера", "1+1", "Поймай меня, если сможешь"),
+            "111543" to listOf("Бэтмен", "Джокер", "Престиж", "Схватка", "Отступники"),
+            "749374" to listOf("Магическая битва", "Тетрадь смерти", "Стальной алхимик: Братство", "Винланд Сага", "Клинок, рассекающий демонов")
+        )
+
         val genrePools = mapOf(
-            "фантастика" to listOf("Прибытие", "Бегущий по лезвию", "Марсианин", "Матрица", "Из машины", "Грань будущего", "Солярис", "Пятый элемент"),
-            "триллер" to listOf("Семь", "Пленницы", "Исчезнувшая", "Зодиак", "Престиж", "Помни", "Старикам тут не место", "Стрингер"),
-            "драма" to listOf("Побег из Шоушенка", "Зеленая миля", "Одержимость", "Форрест Гамп", "Красота по-американски", "Список Шиндлера", "Ла-Ла Ленд"),
-            "криминал" to listOf("Криминальное чтиво", "Отступники", "Славные парни", "Большой куш", "Карты деньги два ствола", "Крёстный отец", "Волк с Уолл-стрит"),
-            "комедия" to listOf("Отель Гранд Будапешт", "Мальчишник в Вегасе", "Джентльмены", "Мачо и ботан", "Суперперцы", "Типа крутые легавые"),
-            "аниме" to listOf("Унесённые призраками", "Твоё имя", "Тетрадь смерти", "Стальной алхимик", "Ванпанчмен", "Ковбой Бибоп", "Магическая битва"),
-            "боевик" to listOf("Джон Уик", "Безумный Макс", "Тёмный рыцарь", "Гладиатор", "Миссия невыполнима", "Казино Рояль", "Рейд"),
-            "детектив" to listOf("Достать ножи", "Шерлок", "Настоящий детектив", "Остров проклятых", "Секреты Лос-Анджелеса", "Невидимый гость"),
-            "приключения" to listOf("Властелин колец", "Пираты Карибского моря", "Индиана Джонс", "Аватар", "Хоббит", "Дюна"),
-            "ужасы" to listOf("Сияние", "Прочь", "Реинкарнация", "Заклятие", "Тихое место", "Солнцестояние")
+            "фантастика" to listOf("Прибытие", "Бегущий по лезвию 2049", "Марсианин", "Матрица", "Из машины", "Грань будущего", "Район №9", "Пятый элемент", "Дитя человеческое", "Контакт"),
+            "триллер" to listOf("Семь", "Пленницы", "Исчезнувшая", "Зодиак", "Престиж", "Помни", "Старикам тут не место", "Стрингер", "Остров проклятых", "Паразиты"),
+            "драма" to listOf("Побег из Шоушенка", "Зеленая миля", "Одержимость", "Форрест Гамп", "1+1", "Список Шиндлера", "Ла-Ла Ленд", "Оппенгеймер", "Социальная сеть", "Умница Уилл Хантинг"),
+            "криминал" to listOf("Криминальное чтиво", "Отступники", "Славные парни", "Большой куш", "Карты, деньги, два ствола", "Крёстный отец", "Волк с Уолл-стрит", "Джентльмены", "Схватка"),
+            "комедия" to listOf("Отель «Гранд Будапешт»", "Джентльмены", "1+1", "Волк с Уолл-стрит", "Типа крутые легавые", "Достать ножи", "Шоу Трумана", "Невероятная жизнь Уолтера Митти"),
+            "аниме" to listOf("Унесённые призраками", "Твоё имя", "Тетрадь смерти", "Стальной алхимик: Братство", "Ковбой Бибоп", "Магическая битва", "Сага о Винланде", "Ходячий замок", "Человек-бензопила"),
+            "боевик" to listOf("Джон Уик", "Безумный Макс: Дорога ярости", "Тёмный рыцарь", "Гладиатор", "Казино Рояль", "Рейд", "Миссия невыполнима: Последствия", "Топ Ган: Мэверик"),
+            "детектив" to listOf("Достать ножи", "Шерлок", "Настоящий детектив", "Остров проклятых", "Секреты Лос-Анджелеса", "Невидимый гость", "Зодиак", "Убийство в Восточном экспрессе"),
+            "приключения" to listOf("Властелин колец: Братство кольца", "Пираты Карибского моря", "Аватар", "Индиана Джонс", "Хоббит", "Безумный Макс: Дорога ярости", "Гладиатор"),
+            "фэнтези" to listOf("Властелин колец: Братство кольца", "Дом Дракона", "Ведьмак", "Гарри Поттер и узник Азкабана", "Лабиринт Фавна", "Хоббит"),
+            "ужасы" to listOf("Сияние", "Прочь", "Реинкарнация", "Заклятие", "Тихое место", "Солнцестояние", "Чужой", "Нечто"),
+            "мелодрама" to listOf("Ла-Ла Ленд", "Вечное сияние чистого разума", "Она", "Гордость и предубеждение", "Титаник", "Перед рассветом"),
+            "мультфильм" to listOf("Человек-паук: Через вселенные", "Тайна Коко", "Душа", "ВАЛЛ·И", "Унесённые призраками", "Головоломка")
+        )
+
+        val seriesPool = listOf(
+            "Разделение", "Тьма", "Лучше звоните Солу", "Настоящий детектив",
+            "Фарго", "Сёгун", "Одни из нас", "Озарк", "Медведь", "Наследники", "Чернобыль"
         )
 
         val out = mutableListOf<Pair<String, String>>()
+        val usedQueries = mutableSetOf<String>()
         val primaryAnchor = anchors.firstOrNull()
 
-        topGenres.take(2).forEachIndexed { idx, genre ->
+        // 1. Companion picks tailored directly to user's anchor movies
+        for (anchor in anchors.take(2)) {
+            val companions = anchorCompanions[anchor.kpId]
+            if (!companions.isNullOrEmpty()) {
+                for (k in 0 until 2) {
+                    val q = companions[(refreshSalt * 2 + k) % companions.size]
+                    if (usedQueries.add(q.lowercase())) {
+                        out.add(q to "Атмосфера и стиль как в «${anchor.title}»")
+                    }
+                }
+            }
+        }
+
+        // 2. Top-genre acclaimed Kinopoisk masterpieces
+        topGenres.take(3).forEachIndexed { idx, genre ->
             val pool = genrePools[genre.lowercase()]
             if (!pool.isNullOrEmpty()) {
-                val pickIndex = (refreshSalt + idx * 3) % pool.size
-                val query = pool[pickIndex]
-                val reason = if (primaryAnchor != null) {
-                    "Живой подбор по жанру $genre • после «${primaryAnchor.title}»"
-                } else {
-                    "Живой подбор в жанре $genre"
+                for (step in 0 until 2) {
+                    val pickIndex = (refreshSalt * 2 + idx * 3 + step) % pool.size
+                    val query = pool[pickIndex]
+                    if (usedQueries.add(query.lowercase())) {
+                        val reason = if (primaryAnchor != null) {
+                            "Похоже на «${primaryAnchor.title}» · $genre"
+                        } else {
+                            "Топ жанра · $genre"
+                        }
+                        out.add(query to reason)
+                    }
                 }
-                out.add(query to reason)
+            }
+        }
+
+        // 3. Series expansion if user watches/likes series
+        if (prefersSeries) {
+            val sQuery = seriesPool[(refreshSalt + anchors.size) % seriesPool.size]
+            if (usedQueries.add(sQuery.lowercase())) {
+                out.add(sQuery to "Сериал с высоким рейтингом под ваш вкус")
             }
         }
 

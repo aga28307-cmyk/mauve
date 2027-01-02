@@ -59,14 +59,16 @@ object RecommendationEngine {
             .keys
             .mapNotNull { movieById[it] }
 
+        val likedAndFavCombined: List<CatalogMovie> = buildList {
+            val map = LinkedHashMap<String, CatalogMovie>()
+            likedMovies.forEach { map[it.kpId] = it }
+            favoriteMovies.forEach { map.putIfAbsent(it.kpId, it) }
+            addAll(map.values)
+        }
+
         val baseSeeds: List<CatalogMovie> = when (basis) {
-            RecommendationBasis.WATCHED -> watchedItems.map { it.movie }
-            RecommendationBasis.LIKED -> {
-                val combined = LinkedHashMap<String, CatalogMovie>()
-                likedMovies.forEach { combined[it.kpId] = it }
-                favoriteMovies.forEach { combined.putIfAbsent(it.kpId, it) }
-                combined.values.toList()
-            }
+            RecommendationBasis.WATCHED -> watchedItems.map { it.movie }.ifEmpty { likedAndFavCombined }
+            RecommendationBasis.LIKED -> likedAndFavCombined.ifEmpty { watchedItems.map { it.movie } }
         }
 
         val combinedSeeds = LinkedHashMap<String, CatalogMovie>()
@@ -168,16 +170,24 @@ object RecommendationEngine {
             score += (positiveGenreScore / genreNormFactor) - penaltyGenreScore.coerceAtMost(24.0)
             score = score.coerceIn(-12.0, 60.0)
 
-            // 2. Live online semantic relevance boost (same director / franchise / Wikidata / live search)
+            // 2. Live online semantic relevance boost — quality-gated so unrated stubs never beat 8.0+ hits
             val liveHint = liveReasonHints[candidate.kpId].orEmpty()
             if (candidate.kpId in liveIds) {
-                score += when {
+                val qualityScale = when {
+                    candidate.ratingKp >= 7.4 -> 1.0
+                    candidate.ratingKp >= 6.8 -> 0.82
+                    candidate.ratingKp == 0.0 -> 0.55
+                    else -> 0.25
+                }
+                val baseBoost = when {
                     liveHint.contains("режиссёр", ignoreCase = true) ||
                         liveHint.contains("вселенн", ignoreCase = true) ||
-                        liveHint.contains("франшиз", ignoreCase = true) -> 28.0
-                    liveHint.isNotBlank() -> 19.0
-                    else -> 12.0
+                        liveHint.contains("франшиз", ignoreCase = true) ||
+                        liveHint.contains("стиль", ignoreCase = true) -> 24.0
+                    liveHint.isNotBlank() -> 17.0
+                    else -> 11.0
                 }
+                score += baseBoost * qualityScale
             }
 
             // 3. Media type affinity (up to 12 pts)
@@ -191,14 +201,17 @@ object RecommendationEngine {
                 score += (10.0 - (yearDiff * 0.35)).coerceIn(0.0, 10.0)
             }
 
-            // 5. Quality / Kinopoisk rating boost (up to 16 pts)
-            val effectiveRating = if (candidate.ratingKp > 0.0) candidate.ratingKp else 7.4
-            score += ((effectiveRating - 6.5).coerceAtLeast(0.0) * 6.0).coerceAtMost(16.0)
+            // 5. Quality / Kinopoisk rating curve (up to 20 pts; penalize low-rated noise)
+            score += when {
+                candidate.ratingKp >= 6.5 -> ((candidate.ratingKp - 6.5) * 8.0).coerceAtMost(20.0)
+                candidate.ratingKp > 0.0 -> -10.0
+                else -> 3.0
+            }
 
             // 6. Controlled diversity jitter when user clicks "Обновить" (refreshSeed > 0)
             val rotationJitter = if (refreshSeed > 0) {
                 val h = ((candidate.kpId.hashCode() * 31) xor (refreshSeed * 7919)) and 0x7FFFFFFF
-                (h % 19).toDouble() - 6.0
+                (h % 21).toDouble() - 7.0
             } else {
                 0.0
             }
@@ -217,7 +230,7 @@ object RecommendationEngine {
                 overlap
             }
 
-            val matchPercent = (64 + score * 0.35).roundToInt().coerceIn(68, 98)
+            val matchPercent = (66 + score * 0.34).roundToInt().coerceIn(72, 98)
             val reason = buildReason(
                 basis = basis,
                 anchor = bestAnchor,
@@ -228,10 +241,42 @@ object RecommendationEngine {
             )
 
             Triple(candidate, score + rotationJitter, RecommendedMovie(candidate, matchPercent, reason))
+        }.let { scored ->
+            // MMR-style diversity re-ranking: avoid stacking identical genres or franchises consecutively
+            val remaining = scored.sortedByDescending { it.second }.toMutableList()
+            val picked = mutableListOf<RecommendedMovie>()
+            val primaryGenreCounts = mutableMapOf<String, Int>()
+            val usedTitleStems = mutableSetOf<String>()
+
+            while (picked.size < limit && remaining.isNotEmpty()) {
+                var bestIdx = 0
+                var bestAdjusted = Double.NEGATIVE_INFINITY
+                for (i in remaining.indices) {
+                    val (movie, rawScore, _) = remaining[i]
+                    val pGenre = movie.genres.firstOrNull { it.lowercase() !in genericGenreLabels }?.lowercase().orEmpty()
+                    val stem = movie.title.lowercase().substringBefore(":").substringBefore(" ").take(8)
+                    val genreCount = primaryGenreCounts[pGenre] ?: 0
+                    var adjusted = rawScore
+                    if (pGenre.isNotEmpty() && genreCount >= 2) {
+                        adjusted -= (genreCount - 1) * 7.5
+                    }
+                    if (stem.length >= 4 && stem in usedTitleStems) {
+                        adjusted -= 14.0
+                    }
+                    if (adjusted > bestAdjusted) {
+                        bestAdjusted = adjusted
+                        bestIdx = i
+                    }
+                }
+                val chosen = remaining.removeAt(bestIdx)
+                val pGenre = chosen.first.genres.firstOrNull { it.lowercase() !in genericGenreLabels }?.lowercase().orEmpty()
+                val stem = chosen.first.title.lowercase().substringBefore(":").substringBefore(" ").take(8)
+                if (pGenre.isNotEmpty()) primaryGenreCounts[pGenre] = (primaryGenreCounts[pGenre] ?: 0) + 1
+                if (stem.length >= 4) usedTitleStems.add(stem)
+                picked.add(chosen.third)
+            }
+            picked
         }
-            .sortedByDescending { it.second }
-            .take(limit)
-            .map { it.third }
     }
 
     private fun buildReason(
@@ -246,20 +291,21 @@ object RecommendationEngine {
         return when {
             liveHint.isNotBlank() -> liveHint
             anchor != null && anchorUserRating != null && anchorUserRating >= 8 && genreSuffix.isNotBlank() -> {
-                "Вы оценили «${anchor.title}» на $anchorUserRating/10 • $genreSuffix"
+                "Вы оценили «${anchor.title}» на $anchorUserRating/10 · $genreSuffix"
             }
             anchor != null && genreSuffix.isNotBlank() -> {
-                "Похоже на «${anchor.title}» • $genreSuffix"
+                "Похоже на «${anchor.title}» · $genreSuffix"
             }
             anchor != null -> {
                 if (basis == RecommendationBasis.LIKED) {
-                    "Понравится фанатам «${anchor.title}»"
+                    "В духе «${anchor.title}»"
                 } else {
-                    "После «${anchor.title}» • ${candidate.mediaTypeLabel}"
+                    "После «${anchor.title}» · ${candidate.mediaTypeLabel}"
                 }
             }
-            genreSuffix.isNotBlank() -> "В вашем вкусе • $genreSuffix"
-            else -> "Высокий рейтинг ${candidate.formattedRating}"
+            genreSuffix.isNotBlank() -> "Под ваш вкус · $genreSuffix"
+            candidate.ratingKp > 0.0 -> "Высокий рейтинг ${candidate.formattedRating}"
+            else -> candidate.mediaTypeLabel
         }
     }
 }

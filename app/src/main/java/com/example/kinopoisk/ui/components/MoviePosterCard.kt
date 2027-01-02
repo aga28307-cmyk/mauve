@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.LocalMovies
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -34,6 +35,7 @@ import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
@@ -44,15 +46,13 @@ import com.example.kinopoisk.domain.MediaType
 import com.example.kinopoisk.ui.theme.CinemaTheme
 import com.example.kinopoisk.ui.theme.MauveTokens
 
-private val PosterCardShape = RoundedCornerShape(MauveTokens.RadiusCard)
-private val PosterTopClipShape = RoundedCornerShape(
-    topStart = MauveTokens.RadiusCard,
-    topEnd = MauveTokens.RadiusCard
-)
+private val PosterFrameShape = RoundedCornerShape(14.dp)
+private val PosterBadgeShape = RoundedCornerShape(8.dp)
 private val PosterScrimBrush = Brush.verticalGradient(
-    0f to Color.Transparent,
-    0.65f to Color.Transparent,
-    1f to Color.Black.copy(alpha = 0.55f)
+    0f to Color.Black.copy(alpha = 0.22f),
+    0.35f to Color.Transparent,
+    0.72f to Color.Transparent,
+    1f to Color.Black.copy(alpha = 0.62f)
 )
 private val PosterFallbackBrush = Brush.verticalGradient(
     colors = listOf(
@@ -61,8 +61,8 @@ private val PosterFallbackBrush = Brush.verticalGradient(
         Color(0xFF0E090C)
     )
 )
-private val PosterDecodeSizeFull = Size(420, 600)
-private val PosterDecodeSizeCompact = Size(160, 220)
+private val PosterDecodeSizeFull = Size(480, 720)
+private val PosterDecodeSizeCompact = Size(180, 260)
 
 @Composable
 fun MoviePosterCard(
@@ -71,9 +71,8 @@ fun MoviePosterCard(
     modifier: Modifier = Modifier
 ) {
     val colors = CinemaTheme.colors
-    val metaLine = remember(movie.kpId, movie.ratingKp, movie.year, movie.genres, movie.mediaType) {
+    val metaLine = remember(movie.kpId, movie.year, movie.genres, movie.mediaType) {
         buildList {
-            if (movie.ratingKp > 0.0) add(movie.formattedRating)
             if (movie.year > 0) add(movie.year.toString())
             movie.genres.firstOrNull()?.takeIf { it.isNotBlank() }?.let(::add)
         }.joinToString(" · ").ifBlank { movie.mediaTypeLabel }
@@ -81,16 +80,16 @@ fun MoviePosterCard(
 
     Column(
         modifier = modifier
-            .clip(PosterCardShape)
-            .background(colors.surface)
-            .border(1.dp, colors.cardBorder, PosterCardShape)
-            .clickable(onClick = onClick)
+            .clip(PosterFrameShape)
+            .clickable(onClick = onClick),
+        verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(0.72f)
-                .clip(PosterTopClipShape)
+                .aspectRatio(0.68f)
+                .clip(PosterFrameShape)
+                .border(1.dp, colors.cardBorder, PosterFrameShape)
         ) {
             MoviePosterArtwork(
                 movie = movie,
@@ -102,18 +101,64 @@ fun MoviePosterCard(
                     .fillMaxSize()
                     .background(PosterScrimBrush)
             )
+
+            if (movie.mediaType == MediaType.SERIES) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(7.dp)
+                        .clip(PosterBadgeShape)
+                        .background(Color.Black.copy(alpha = 0.62f))
+                        .border(0.75.dp, Color.White.copy(alpha = 0.14f), PosterBadgeShape)
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = "Сериал",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Color(0xFFF2E9EE)
+                    )
+                }
+            }
+
+            if (movie.ratingKp > 0.0) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(7.dp)
+                        .clip(PosterBadgeShape)
+                        .background(Color.Black.copy(alpha = 0.68f))
+                        .border(0.75.dp, Color.White.copy(alpha = 0.14f), PosterBadgeShape)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Star,
+                        contentDescription = null,
+                        tint = colors.accent,
+                        modifier = Modifier.size(11.dp)
+                    )
+                    Text(
+                        text = movie.formattedRating,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFFF2E9EE)
+                    )
+                }
+            }
         }
 
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .padding(horizontal = 2.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
                 text = movie.title,
                 style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Medium,
+                fontWeight = FontWeight.SemiBold,
                 color = colors.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -149,7 +194,7 @@ fun MoviePosterArtwork(
             .precision(Precision.INEXACT)
             .memoryCachePolicy(CachePolicy.ENABLED)
             .diskCachePolicy(CachePolicy.ENABLED)
-            .crossfade(180)
+            .crossfade(200)
             .build()
     }
 

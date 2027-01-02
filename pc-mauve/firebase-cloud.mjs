@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -12,6 +13,9 @@ const DATA_DIR = path.join(
   "Mauve"
 );
 const DEVICE_STATE_PATH = path.join(DATA_DIR, "device-session.json");
+const DPAPI_KEY_PATH = path.join(DATA_DIR, "device.dpapi.key");
+
+let cachedSessionAesKey = null;
 
 function ensureDataDir() {
   try {
@@ -21,12 +25,106 @@ function ensureDataDir() {
   }
 }
 
-function readJsonSafe(filePath) {
+function getOrCreateSessionAesKey() {
+  if (cachedSessionAesKey) return cachedSessionAesKey;
+  ensureDataDir();
+  if (process.platform === "win32") {
+    try {
+      if (fs.existsSync(DPAPI_KEY_PATH)) {
+        const b64 = fs.readFileSync(DPAPI_KEY_PATH, "utf8").trim();
+        if (b64) {
+          const ps = [
+            "Add-Type -AssemblyName System.Security;",
+            `$raw=[Convert]::FromBase64String('${b64.replace(/'/g, "")}');`,
+            "$dec=[Security.Cryptography.ProtectedData]::Unprotect($raw,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser);",
+            "[Console]::Write([Convert]::ToBase64String($dec))"
+          ].join(" ");
+          const plainB64 = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", ps], {
+            encoding: "utf8",
+            windowsHide: true,
+            timeout: 8000
+          }).trim();
+          const buf = Buffer.from(plainB64, "base64");
+          if (buf.length === 32) {
+            cachedSessionAesKey = buf;
+            return buf;
+          }
+        }
+      }
+      const key = crypto.randomBytes(32);
+      const keyB64 = key.toString("base64");
+      const ps = [
+        "Add-Type -AssemblyName System.Security;",
+        `$raw=[Convert]::FromBase64String('${keyB64}');`,
+        "$enc=[Security.Cryptography.ProtectedData]::Protect($raw,$null,[Security.Cryptography.DataProtectionScope]::CurrentUser);",
+        "[Console]::Write([Convert]::ToBase64String($enc))"
+      ].join(" ");
+      const encB64 = execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", ps], {
+        encoding: "utf8",
+        windowsHide: true,
+        timeout: 8000
+      }).trim();
+      if (encB64) {
+        fs.writeFileSync(DPAPI_KEY_PATH, encB64, "utf8");
+        cachedSessionAesKey = key;
+        return key;
+      }
+    } catch {
+      // Fallback below if DPAPI unavailable in restricted shell
+    }
+  }
+  const fallbackMaterial = `${os.hostname()}|${os.userInfo().username}|mauve-local-v1`;
+  cachedSessionAesKey = crypto.createHash("sha256").update(fallbackMaterial).digest();
+  return cachedSessionAesKey;
+}
+
+function encryptSessionObject(session) {
+  if (!session || typeof session !== "object") return null;
   try {
-    if (!fs.existsSync(filePath)) return null;
-    return JSON.parse(fs.readFileSync(filePath, "utf8"));
+    const key = getOrCreateSessionAesKey();
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+    const plain = JSON.stringify(session);
+    const encrypted = Buffer.concat([cipher.update(plain, "utf8"), cipher.final()]);
+    const tag = cipher.getAuthTag();
+    return {
+      __enc: "dpapi-aes-256-gcm-v1",
+      iv: iv.toString("base64"),
+      tag: tag.toString("base64"),
+      data: encrypted.toString("base64")
+    };
   } catch {
     return null;
+  }
+}
+
+function decryptSessionObject(rawSession) {
+  if (!rawSession || typeof rawSession !== "object") return null;
+  if (rawSession.__enc === "dpapi-aes-256-gcm-v1") {
+    try {
+      const key = getOrCreateSessionAesKey();
+      const iv = Buffer.from(String(rawSession.iv || ""), "base64");
+      const tag = Buffer.from(String(rawSession.tag || ""), "base64");
+      const data = Buffer.from(String(rawSession.data || ""), "base64");
+      const decipher = crypto.createDecipheriv("aes-256-gcm", key, iv);
+      decipher.setAuthTag(tag);
+      const plain = Buffer.concat([decipher.update(data), decipher.final()]).toString("utf8");
+      const parsed = JSON.parse(plain);
+      return parsed && parsed.uid ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+  // Legacy plaintext migration support
+  return rawSession.uid ? rawSession : null;
+}
+
+function readJsonSafe(filePath) {
+  if (!fs.existsSync(filePath)) return { exists: false, data: null };
+  try {
+    return { exists: true, data: JSON.parse(fs.readFileSync(filePath, "utf8")) };
+  } catch {
+    return { exists: true, data: null, error: true };
   }
 }
 
@@ -46,15 +144,17 @@ function writeJsonSafe(filePath, data) {
 }
 
 export function getOrCreateDeviceState() {
-  const existing = readJsonSafe(DEVICE_STATE_PATH);
+  const res = readJsonSafe(DEVICE_STATE_PATH);
+  const existing = res.data;
   const hostName = os.hostname() || "Windows PC";
   if (existing && existing.deviceId) {
+    const decryptedSession = decryptSessionObject(existing.session);
     return {
       deviceId: String(existing.deviceId),
       deviceName: existing.deviceName || hostName,
       platform: `Windows ${os.release()}`,
       rememberDevice: existing.rememberDevice !== false,
-      session: existing.session || null
+      session: decryptedSession
     };
   }
   const fresh = {
@@ -64,20 +164,27 @@ export function getOrCreateDeviceState() {
     rememberDevice: true,
     session: null
   };
-  writeJsonSafe(DEVICE_STATE_PATH, fresh);
+  // Never overwrite an existing unreadable/locked file with a blank session
+  if (!res.exists) {
+    writeJsonSafe(DEVICE_STATE_PATH, fresh);
+  }
   return fresh;
 }
 
 export function persistDeviceSession(session, rememberDevice = true) {
   const cur = getOrCreateDeviceState();
-  const next = {
+  const nextPlain = {
     ...cur,
     rememberDevice: Boolean(rememberDevice),
     session: rememberDevice && session ? session : null,
     updatedAtMs: Date.now()
   };
-  writeJsonSafe(DEVICE_STATE_PATH, next);
-  return next;
+  const nextDisk = {
+    ...nextPlain,
+    session: nextPlain.session ? encryptSessionObject(nextPlain.session) : null
+  };
+  writeJsonSafe(DEVICE_STATE_PATH, nextDisk);
+  return nextPlain;
 }
 
 export function clearDeviceSession() {

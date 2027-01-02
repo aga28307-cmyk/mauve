@@ -353,7 +353,7 @@ async function handleOcr(dataUrl) {
 }
 
 async function handleGeminiAi(prompt, apiKey) {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent";
   const systemPrompt =
     "Ты редактор кинотеатра Mauve. Пользователь описывает настроение или интересы. " +
     "Подбери 4–5 фильмов или сериалов. Ответь строго JSON без markdown:\n" +
@@ -362,7 +362,10 @@ async function handleGeminiAi(prompt, apiKey) {
 
   const r = await fetch(url, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      "x-goog-api-key": String(apiKey || "").trim()
+    },
     body: JSON.stringify({
       contents: [{ parts: [{ text: systemPrompt }] }],
       generationConfig: { temperature: 0.45, responseMimeType: "application/json" }
@@ -370,25 +373,38 @@ async function handleGeminiAi(prompt, apiKey) {
     signal: AbortSignal.timeout(20000)
   });
   if (!r.ok) return null;
-  const json = await r.json();
-  const text = json?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+  const json = await r.json().catch(() => null);
+  const parts = Array.isArray(json?.candidates?.[0]?.content?.parts)
+    ? json.candidates[0].content.parts
+    : [];
+  const answerPart = parts.find((p) => p && p.thought !== true && typeof p.text === "string")
+    || parts.find((p) => p && typeof p.text === "string");
+  const text = answerPart?.text || "";
+  if (!text) return null;
   const cleaned = text.replace(/^```json\s*/i, "").replace(/^```/, "").replace(/```$/, "").trim();
-  const parsed = JSON.parse(cleaned);
-  const picks = Array.isArray(parsed.picks) ? parsed.picks : [];
+  let parsed;
+  try {
+    parsed = JSON.parse(cleaned);
+  } catch {
+    return null;
+  }
+  const picks = Array.isArray(parsed?.picks) ? parsed.picks : [];
   const resolved = [];
   for (const pick of picks.slice(0, 5)) {
-    const found = await handleSearch(pick.title);
+    const title = typeof pick?.title === "string" ? pick.title.trim() : "";
+    if (!title) continue;
+    const found = await handleSearch(title);
     if (found[0]) {
       resolved.push({
         movie: found[0],
         matchPercent: Math.min(99, Math.max(72, Number(pick.match) || 92)),
-        reason: String(pick.reason || "Рекомендация Gemini 2.5 Flash")
+        reason: String(pick.reason || "Рекомендация Gemini 2.5 Flash").slice(0, 120)
       });
     }
   }
   if (!resolved.length) return null;
   return {
-    summary: String(parsed.summary || "Подборка Gemini 2.5 Flash по вашему описанию."),
+    summary: String(parsed?.summary || "Подборка Gemini 2.5 Flash по вашему описанию."),
     recommendations: resolved,
     usedModelLabel: "Gemini 2.5 Flash"
   };
@@ -397,8 +413,23 @@ async function handleGeminiAi(prompt, apiKey) {
 let cachedMirrorOrigins = null;
 let cachedMirrorOriginsAt = 0;
 
+function isSafePublicHttpOrigin(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== "https:" && u.protocol !== "http:") return false;
+    const h = u.hostname.toLowerCase();
+    if (!h || h === "localhost" || h.endsWith(".local") || h.endsWith(".internal")) return false;
+    if (/^(127\.|10\.|0\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h)) return false;
+    if (h === "::1" || h.startsWith("[::1]") || h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe80")) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function resolveMirrorOrigin(entryUrl) {
   let cur = entryUrl;
+  if (!isSafePublicHttpOrigin(cur)) return null;
   for (let hop = 0; hop < 4; hop++) {
     const r = await fetch(cur, {
       redirect: "manual",
@@ -407,12 +438,17 @@ async function resolveMirrorOrigin(entryUrl) {
     });
     const loc = r.headers.get("location");
     if (loc && r.status >= 300 && r.status < 400) {
-      cur = new URL(loc, cur).toString();
+      const nextUrl = new URL(loc, cur).toString();
+      if (!isSafePublicHttpOrigin(nextUrl)) return null;
+      cur = nextUrl;
       continue;
     }
-    return new URL(cur).origin;
+    if (r.status >= 200 && r.status < 400) {
+      return new URL(cur).origin;
+    }
+    return null;
   }
-  return new URL(cur).origin;
+  return isSafePublicHttpOrigin(cur) ? new URL(cur).origin : null;
 }
 
 async function getLiveMirrorOrigins() {
@@ -796,7 +832,7 @@ async function handleLiveRecommendations(seeds, excludeIds, refreshSalt = 0) {
   const exclude = new Set((excludeIds || []).map(String));
   const offset = refreshSalt > 0 && seeds.length > 1 ? refreshSalt % seeds.length : 0;
   const rotated = [...seeds.slice(offset), ...seeds.slice(0, offset)];
-  const anchors = rotated.slice(0, 3);
+  const anchors = rotated.slice(0, 4);
   const cacheKey = `${anchors.map((s) => s.kpId).join(",")}|${refreshSalt}`;
   const cached = getCached(liveRecsCache, cacheKey, LIVE_RECS_TTL_MS);
   if (cached) {
@@ -809,17 +845,6 @@ async function handleLiveRecommendations(seeds, excludeIds, refreshSalt = 0) {
   const byId = new Map();
   const reasonHints = {};
 
-  // Pass 1: Wikidata semantic similarity for top 2 seeds
-  const wdBatches = await Promise.all(anchors.slice(0, 2).map((s) => queryWikidataSimilarForSeed(s)));
-  for (const batch of wdBatches) {
-    for (const { movie, reason } of batch) {
-      if (exclude.has(movie.kpId) || byId.has(movie.kpId)) continue;
-      byId.set(movie.kpId, movie);
-      reasonHints[movie.kpId] = reason;
-    }
-  }
-
-  // Pass 2: Kinopoisk Suggest V2 taste expansion
   const generic = new Set(["фильм", "сериал", "кино"]);
   const genreCounts = new Map();
   for (const s of seeds) {
@@ -830,41 +855,94 @@ async function handleLiveRecommendations(seeds, excludeIds, refreshSalt = 0) {
     }
   }
   const topGenres = [...genreCounts.entries()].sort((a, b) => b[1] - a[1]).map((e) => e[0]);
-  const pools = {
-    "фантастика": ["Прибытие", "Бегущий по лезвию", "Марсианин", "Матрица", "Из машины", "Грань будущего", "Солярис"],
-    "триллер": ["Семь", "Пленницы", "Исчезнувшая", "Зодиак", "Престиж", "Помни", "Старикам тут не место"],
-    "драма": ["Побег из Шоушенка", "Зеленая миля", "Одержимость", "Форрест Гамп", "Список Шиндлера", "Ла-Ла Ленд"],
-    "криминал": ["Криминальное чтиво", "Отступники", "Славные парни", "Большой куш", "Крёстный отец", "Волк с Уолл-стрит"],
-    "комедия": ["Отель Гранд Будапешт", "Джентльмены", "Мальчишник в Вегасе", "Мачо и ботан", "Типа крутые легавые"],
-    "аниме": ["Унесённые призраками", "Твоё имя", "Тетрадь смерти", "Стальной алхимик", "Ванпанчмен", "Ковбой Бибоп"],
-    "боевик": ["Джон Уик", "Безумный Макс", "Тёмный рыцарь", "Гладиатор", "Миссия невыполнима", "Казино Рояль"],
-    "детектив": ["Достать ножи", "Шерлок", "Настоящий детектив", "Остров проклятых", "Невидимый гость"],
-    "приключения": ["Властелин колец", "Пираты Карибского моря", "Индиана Джонс", "Аватар", "Хоббит"],
-    "ужасы": ["Сияние", "Прочь", "Реинкарнация", "Заклятие", "Тихое место"]
+  const prefersSeries = seeds.filter((s) => s.mediaType === "SERIES").length * 2 >= seeds.length;
+
+  const anchorCompanions = {
+    "258687": ["Прибытие", "Престиж", "Бегущий по лезвию 2049", "Марсианин", "Контакт", "Гравитация"],
+    "447301": ["Остров проклятых", "Престиж", "Довод", "Помни", "Матрица", "Исходный код"],
+    "4540126": ["Бегущий по лезвию 2049", "Прибытие", "Интерстеллар", "Аватар", "Гладиатор", "Безумный Макс: Дорога ярости"],
+    "4445150": ["Киберпанк: Бегущие по краю", "Человек-паук: Через вселенные", "Голубоглазый самурай", "Атака титанов", "Любовь. Смерть. Роботы"],
+    "404900": ["Лучше звоните Солу", "Озарк", "Настоящий детектив", "Фарго", "Клан Сопрано", "Нарко"],
+    "464963": ["Дом Дракона", "Викинги", "Последнее королевство", "Ведьмак", "Сёгун"],
+    "915196": ["Тьма", "Одни из нас", "Разделение", "Извне"],
+    "361": ["Семь", "Американский психопат", "Олдбой", "Заводной апельсин", "Джокер"],
+    "435": ["Побег из Шоушенка", "Форрест Гамп", "Список Шиндлера", "1+1", "Поймай меня, если сможешь"],
+    "111543": ["Бэтмен", "Джокер", "Престиж", "Схватка", "Отступники"],
+    "749374": ["Магическая битва", "Тетрадь смерти", "Стальной алхимик: Братство", "Сага о Винланде"]
   };
 
+  const pools = {
+    "фантастика": ["Прибытие", "Бегущий по лезвию 2049", "Марсианин", "Матрица", "Из машины", "Грань будущего", "Район №9", "Пятый элемент", "Контакт"],
+    "триллер": ["Семь", "Пленницы", "Исчезнувшая", "Зодиак", "Престиж", "Помни", "Старикам тут не место", "Стрингер", "Остров проклятых", "Паразиты"],
+    "драма": ["Побег из Шоушенка", "Зеленая миля", "Одержимость", "Форрест Гамп", "1+1", "Список Шиндлера", "Ла-Ла Ленд", "Оппенгеймер", "Социальная сеть"],
+    "криминал": ["Криминальное чтиво", "Отступники", "Славные парни", "Большой куш", "Карты, деньги, два ствола", "Крёстный отец", "Волк с Уолл-стрит", "Джентльмены"],
+    "комедия": ["Отель «Гранд Будапешт»", "Джентльмены", "1+1", "Волк с Уолл-стрит", "Типа крутые легавые", "Достать ножи", "Шоу Трумана"],
+    "аниме": ["Унесённые призраками", "Твоё имя", "Тетрадь смерти", "Стальной алхимик: Братство", "Ковбой Бибоп", "Магическая битва", "Сага о Винланде", "Ходячий замок"],
+    "боевик": ["Джон Уик", "Безумный Макс: Дорога ярости", "Тёмный рыцарь", "Гладиатор", "Казино Рояль", "Рейд", "Топ Ган: Мэверик"],
+    "детектив": ["Достать ножи", "Шерлок", "Настоящий детектив", "Остров проклятых", "Секреты Лос-Анджелеса", "Невидимый гость", "Зодиак"],
+    "приключения": ["Властелин колец: Братство кольца", "Пираты Карибского моря", "Аватар", "Индиана Джонс", "Хоббит", "Гладиатор"],
+    "фэнтези": ["Властелин колец: Братство кольца", "Дом Дракона", "Ведьмак", "Гарри Поттер и узник Азкабана", "Лабиринт Фавна"],
+    "ужасы": ["Сияние", "Прочь", "Реинкарнация", "Заклятие", "Тихое место", "Солнцестояние", "Чужой"]
+  };
+  const seriesPool = ["Разделение", "Тьма", "Лучше звоните Солу", "Настоящий детектив", "Фарго", "Сёгун", "Одни из нас", "Озарк", "Медведь", "Чернобыль"];
+
   const queries = [];
+  const usedQ = new Set();
   const primaryAnchor = anchors[0];
-  topGenres.slice(0, 2).forEach((g, idx) => {
+  for (const a of anchors.slice(0, 2)) {
+    const comps = anchorCompanions[String(a.kpId)];
+    if (comps && comps.length) {
+      for (let k = 0; k < 2; k++) {
+        const q = comps[(refreshSalt * 2 + k) % comps.length];
+        if (!usedQ.has(q.toLowerCase())) {
+          usedQ.add(q.toLowerCase());
+          queries.push({ q, hint: `Атмосфера и стиль как в «${a.title}»` });
+        }
+      }
+    }
+  }
+  topGenres.slice(0, 3).forEach((g, idx) => {
     const pool = pools[g.toLowerCase()];
     if (pool && pool.length) {
-      const q = pool[(refreshSalt + idx * 3) % pool.length];
-      queries.push({
-        q,
-        hint: primaryAnchor ? `Живой подбор по жанру ${g} • после «${primaryAnchor.title}»` : `Живой подбор в жанре ${g}`
-      });
+      for (let step = 0; step < 2; step++) {
+        const q = pool[(refreshSalt * 2 + idx * 3 + step) % pool.length];
+        if (!usedQ.has(q.toLowerCase())) {
+          usedQ.add(q.toLowerCase());
+          queries.push({
+            q,
+            hint: primaryAnchor ? `Похоже на «${primaryAnchor.title}» · ${g}` : `Топ жанра · ${g}`
+          });
+        }
+      }
     }
   });
+  if (prefersSeries) {
+    const sq = seriesPool[(refreshSalt + anchors.length) % seriesPool.length];
+    if (!usedQ.has(sq.toLowerCase())) {
+      usedQ.add(sq.toLowerCase());
+      queries.push({ q: sq, hint: "Сериал с высоким рейтингом под ваш вкус" });
+    }
+  }
   if (!queries.length && primaryAnchor?.title) {
     const w = String(primaryAnchor.title).split(/\s+/).find((x) => x.length >= 4);
     if (w) queries.push({ q: w, hint: `Похоже на «${primaryAnchor.title}»` });
   }
 
-  for (const item of queries.slice(0, 3)) {
+  // Pass 1: High-signal Kinopoisk Suggest V2 queries (real high-res posters + KP ratings >= 6.6)
+  for (const item of queries.slice(0, 6)) {
+    if (byId.size >= 18) break;
     try {
       const results = await searchKinopoiskV2(item.q);
-      for (const m of results) {
-        if (exclude.has(m.kpId) || byId.has(m.kpId) || byId.size >= 24) continue;
+      const ranked = results
+        .filter((m) => !exclude.has(String(m.kpId)) && !byId.has(m.kpId))
+        .filter((m) => !m.ratingKp || m.ratingKp >= 6.6)
+        .sort((a, b) => {
+          const sa = (a.ratingKp || 0) * 10 + (a.title.toLowerCase() === item.q.toLowerCase() ? 80 : a.title.toLowerCase().startsWith(item.q.toLowerCase()) ? 45 : 0);
+          const sb = (b.ratingKp || 0) * 10 + (b.title.toLowerCase() === item.q.toLowerCase() ? 80 : b.title.toLowerCase().startsWith(item.q.toLowerCase()) ? 45 : 0);
+          return sb - sa;
+        });
+      for (const m of ranked.slice(0, 2)) {
+        if (byId.size >= 18) break;
         const enrichedGenres = (m.genres?.length || 0) <= 1 && topGenres.length
           ? [...new Set([...(m.genres || []), ...topGenres.slice(0, 2)])]
           : m.genres;
@@ -873,6 +951,18 @@ async function handleLiveRecommendations(seeds, excludeIds, refreshSalt = 0) {
       }
     } catch {
       // ignore transient error
+    }
+  }
+
+  // Pass 2: Supplementary Wikidata director/franchise graph for primary anchor (quality-filtered)
+  if (primaryAnchor && byId.size < 20) {
+    const wd = await queryWikidataSimilarForSeed(primaryAnchor).catch(() => []);
+    for (const { movie, reason } of wd) {
+      if (byId.size >= 22) break;
+      if (exclude.has(String(movie.kpId)) || byId.has(movie.kpId)) continue;
+      if (!movie.ratingKp && byId.size >= 10) continue;
+      byId.set(movie.kpId, movie);
+      reasonHints[movie.kpId] = reason;
     }
   }
 
@@ -1076,7 +1166,27 @@ const server = http.createServer(async (req, res) => {
     if (pathname === "/api/auth/remember" && req.method === "POST") {
       const body = JSON.parse((await readBody(req)).toString("utf-8") || "{}");
       const remember = Boolean(body.rememberDevice);
-      const dev = persistDeviceSession(remember ? body.session : null, remember);
+      const cur = getOrCreateDeviceState();
+      let sessionToSave = null;
+      if (remember) {
+        const incoming = body.session;
+        if (incoming && typeof incoming === "object" && typeof incoming.uid === "string" && incoming.uid.trim() && typeof incoming.refreshToken === "string" && incoming.refreshToken.trim()) {
+          sessionToSave = {
+            uid: incoming.uid.trim(),
+            email: typeof incoming.email === "string" ? incoming.email : "",
+            displayName: typeof incoming.displayName === "string" ? incoming.displayName : "",
+            idToken: typeof incoming.idToken === "string" ? incoming.idToken : "",
+            refreshToken: incoming.refreshToken.trim(),
+            expiresAtMs: Number(incoming.expiresAtMs) || 0,
+            createdAtMs: Number(incoming.createdAtMs) || Date.now()
+          };
+        } else if (cur.session && cur.session.uid && cur.session.refreshToken) {
+          sessionToSave = cur.session;
+        } else {
+          return sendJson(res, 400, { error: "Некорректные данные сессии для запоминания устройства" });
+        }
+      }
+      const dev = persistDeviceSession(sessionToSave, remember);
       return sendJson(res, 200, {
         device: { deviceId: dev.deviceId, deviceName: dev.deviceName, platform: dev.platform, rememberDevice: dev.rememberDevice }
       });

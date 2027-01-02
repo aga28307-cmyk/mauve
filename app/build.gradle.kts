@@ -26,8 +26,8 @@ android {
         applicationId = "com.example.kinopoisk"
         minSdk = 34
         targetSdk = 37
-        versionCode = 18
-        versionName = "1.4.2"
+        versionCode = 19
+        versionName = "1.4.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

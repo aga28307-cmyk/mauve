@@ -14,6 +14,7 @@ static NSString *const kMVSearchCellId = @"MVPosterCell";
 @property (nonatomic, strong) UIActivityIndicatorView *spinner;
 @property (nonatomic, strong) UILabel *statusLabel;
 @property (nonatomic, strong) NSArray<MVMovie *> *results;
+@property (nonatomic, assign) NSUInteger searchSeq;
 @end
 
 @implementation MVSearchViewController
@@ -80,11 +81,19 @@ static NSString *const kMVSearchCellId = @"MVPosterCell";
     [self.collectionView.collectionViewLayout invalidateLayout];
 }
 
+- (void)dealloc {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self];
+}
+
 - (void)performSearch:(NSString *)q {
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(performDebouncedSearch:) object:nil];
     NSString *trimmed = [(q ?: @"") stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     self.query = trimmed;
+    self.searchSeq += 1;
+    NSUInteger mySeq = self.searchSeq;
     if (trimmed.length < 2) {
         self.results = @[];
+        [self.spinner stopAnimating];
         [self.collectionView reloadData];
         self.statusLabel.text = @"Введите минимум 2 символа или ID Кинопоиска.";
         self.statusLabel.hidden = NO;
@@ -99,7 +108,7 @@ static NSString *const kMVSearchCellId = @"MVPosterCell";
     __weak typeof(self) weakSelf = self;
     [[MVCatalogService shared] search:trimmed completion:^(NSArray<MVMovie *> *items, NSError *error) {
         __strong typeof(weakSelf) strongSelf = weakSelf;
-        if (!strongSelf || ![strongSelf.query isEqualToString:trimmed]) return;
+        if (!strongSelf || strongSelf.searchSeq != mySeq) return;
         [strongSelf.spinner stopAnimating];
 
         if (items.count > 0) {
@@ -119,7 +128,20 @@ static NSString *const kMVSearchCellId = @"MVPosterCell";
     }];
 }
 
+- (void)performDebouncedSearch:(NSString *)text {
+    [self performSearch:text];
+}
+
 #pragma mark - UISearchBarDelegate
+
+- (void)searchBar:(UISearchBar *)searchBar textDidChange:(NSString *)searchText {
+    (void)searchBar;
+    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(performDebouncedSearch:) object:nil];
+    NSString *trimmed = [(searchText ?: @"") stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (trimmed.length >= 2) {
+        [self performSelector:@selector(performDebouncedSearch:) withObject:trimmed afterDelay:0.35];
+    }
+}
 
 - (void)searchBarSearchButtonClicked:(UISearchBar *)searchBar {
     [searchBar resignFirstResponder];

@@ -169,8 +169,10 @@
 
   function loadAuthSession() {
     try {
-      const raw = JSON.parse(localStorage.getItem(AUTH_STORAGE_KEY) || "null");
-      return raw && raw.uid && raw.refreshToken ? raw : null;
+      const fromLocal = JSON.parse(localStorage.getItem(AUTH_STORAGE_KEY) || "null");
+      if (fromLocal && fromLocal.uid && fromLocal.refreshToken) return fromLocal;
+      const fromSession = JSON.parse(sessionStorage.getItem(AUTH_STORAGE_KEY) || "null");
+      return fromSession && fromSession.uid && fromSession.refreshToken ? fromSession : null;
     } catch {
       return null;
     }
@@ -178,8 +180,18 @@
 
   function saveAuthSession(session) {
     try {
-      if (session) localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(session));
-      else localStorage.removeItem(AUTH_STORAGE_KEY);
+      if (session) {
+        if (deviceInfo.rememberDevice) {
+          localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(session));
+          sessionStorage.removeItem(AUTH_STORAGE_KEY);
+        } else {
+          localStorage.removeItem(AUTH_STORAGE_KEY);
+          sessionStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(session));
+        }
+      } else {
+        localStorage.removeItem(AUTH_STORAGE_KEY);
+        sessionStorage.removeItem(AUTH_STORAGE_KEY);
+      }
     } catch {
       // ignore
     }
@@ -200,6 +212,7 @@
   const authForm = { email: "", password: "", displayName: "", rememberDevice: true };
   let syncPushTimer = null;
   let syncInFlight = false;
+  let localMutationRev = 0;
   let diskSaveTimer = null;
 
   let state = loadState();
@@ -224,7 +237,7 @@
 
   // In-App Updater state (backed by /api/update/* on local desktop server)
   let updateState = {
-    currentVersion: "1.4.2",
+    currentVersion: "1.4.3",
     status: "IDLE",
     release: null,
     downloadProgress: 0,
@@ -1020,9 +1033,47 @@
     }
   }
 
+  function getPersistentPlayerDock() {
+    let dock = document.getElementById("persistentPlayerDock");
+    if (!dock) {
+      dock = document.createElement("div");
+      dock.id = "persistentPlayerDock";
+      dock.style.cssText = "position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;overflow:hidden;left:-9999px;top:-9999px;";
+      document.body.appendChild(dock);
+    }
+    return dock;
+  }
+
+  function parkLivePlayerIframe() {
+    const existing = document.getElementById("playerIframe");
+    if (existing && existing.parentElement && existing.parentElement.id !== "persistentPlayerDock") {
+      getPersistentPlayerDock().appendChild(existing);
+    }
+  }
+
+  function destroyParkedPlayerIframe() {
+    const dock = document.getElementById("persistentPlayerDock");
+    if (dock) dock.innerHTML = "";
+    mountedPlayerSignature = "";
+  }
+
+  function isSafeStreamUrl(url, allowRelative = false) {
+    if (typeof url !== "string") return false;
+    const trimmed = url.trim();
+    if (!trimmed) return false;
+    if (allowRelative && trimmed.startsWith("/player-frame?")) return true;
+    try {
+      const u = new URL(trimmed);
+      return u.protocol === "https:";
+    } catch {
+      return false;
+    }
+  }
+
   async function syncWithCloud(silent = false) {
     if (!authSession || syncInFlight) return;
     syncInFlight = true;
+    const startRev = localMutationRev;
     syncState = { ...syncState, mode: "SYNCING", error: "" };
     updateSidebar();
     if (activeModal === "account") renderModal();
@@ -1056,9 +1107,14 @@
         if (!pushResp.ok) throw new Error(pushData.error || "Ошибка записи в облако");
       }
 
-      state.pendingSync = false;
+      if (localMutationRev === startRev) {
+        state.pendingSync = false;
+        syncState = { mode: "SYNCED", lastSyncedAtMs: Date.now(), error: "" };
+      } else {
+        state.pendingSync = true;
+        syncState = { mode: "OFFLINE_PENDING", lastSyncedAtMs: Date.now(), error: "" };
+      }
       saveState();
-      syncState = { mode: "SYNCED", lastSyncedAtMs: Date.now(), error: "" };
       if (!silent && activeModal === "account") authSuccess = "Синхронизация завершена.";
     } catch (err) {
       syncState = {
@@ -1069,6 +1125,9 @@
       if (!silent && activeModal === "account") authError = syncState.error;
     } finally {
       syncInFlight = false;
+      if (localMutationRev !== startRev && authSession) {
+        scheduleCloudPush();
+      }
       // Never tear down the live player iframe (or active fullscreen video) during background cloud sync!
       if (state.activeTab === "player" || isFullscreenActive()) {
         updateSidebar();
@@ -1514,6 +1573,7 @@
 
   function minimizePlayer() {
     if (state.activePlayerMovie) {
+      parkLivePlayerIframe();
       state.miniPlayerVisible = true;
     }
     state.activeTab = "catalog";
@@ -1522,11 +1582,23 @@
 
   function toggleInList(listName, movie) {
     if (!movie) return;
+    localMutationRev++;
     const exists = state[listName].some((m) => m.kpId === movie.kpId);
     state[listName] = exists
       ? state[listName].filter((m) => m.kpId !== movie.kpId)
       : [movie, ...state[listName]];
     markMovieMutated(movie.kpId);
+    // Keep wishlist.completed in sync when toggling watched status (H059)
+    if (listName === "watched") {
+      const nowWatched = !exists;
+      state.wishlist = state.wishlist.map((w) => {
+        if (w.movie?.kpId === movie.kpId && w.completed !== nowWatched) {
+          markWishlistMutated(w.id, false);
+          return { ...w, completed: nowWatched };
+        }
+        return w;
+      });
+    }
     saveState();
     render();
     scheduleLiveRecommendationsRefresh(false);
@@ -1577,9 +1649,10 @@
       .filter(([, s]) => s >= 8)
       .map(([id]) => findMovieAny(id))
       .filter(Boolean);
+    const likedOrFav = state.liked.length ? state.liked : state.favorites;
     const baseSeeds = state.basis === "LIKED"
-      ? (state.liked.length ? state.liked : state.favorites)
-      : state.watched;
+      ? (likedOrFav.length ? likedOrFav : state.watched)
+      : (state.watched.length ? state.watched : likedOrFav);
     const seen = new Set();
     const out = [];
     for (const m of [...highRated, ...baseSeeds]) {
@@ -1694,26 +1767,60 @@
     const dislikedGenres = new Set();
     lowRated.forEach((m) => (m.genres || []).forEach((g) => dislikedGenres.add(g)));
 
-    return [...poolMap.values()]
+    const scored = [...poolMap.values()]
       .filter((m) => !watchedIds.has(m.kpId) && !seedIds.has(m.kpId) && !lowRatedIds.has(m.kpId))
       .map((m) => {
-        let overlap = (m.genres || []).reduce((acc, g) => acc + (genreScores[g] || 0), 0);
-        const penalty = (m.genres || []).filter((g) => dislikedGenres.has(g) && !genreScores[g]).length * 2;
-        overlap -= penalty;
+        const effCount = Math.max(1, (m.genres || []).filter((g) => !generic.has(String(g).toLowerCase())).length);
+        const pos = (m.genres || []).reduce((acc, g) => acc + (genreScores[g] || 0), 0) / Math.sqrt(effCount);
+        const penalty = (m.genres || []).reduce((acc, g) => acc + (dislikedGenres.has(g) ? (genreScores[g] ? 1.0 : 2.5) : 0), 0);
+        const overlap = pos - penalty;
         const hint = liveRecReasons[m.kpId] || "";
+        const qScale = m.ratingKp >= 7.4 ? 1.0 : m.ratingKp >= 6.8 ? 0.8 : m.ratingKp === 0 ? 0.5 : 0.25;
         const liveBoost = liveIds.has(m.kpId)
-          ? (/режиссёр|серии|вселенн/i.test(hint) ? 14 : 8)
+          ? ((/режиссёр|серии|вселенн|стиль/i.test(hint) ? 14 : 9) * qScale)
           : 0;
-        const ratingPart = ((m.ratingKp > 0 ? m.ratingKp : 7.5) - 7.4) * 4;
+        const ratingPart = m.ratingKp >= 6.5 ? Math.min(18, (m.ratingKp - 6.5) * 6.5) : m.ratingKp > 0 ? -8 : 2;
         const jitter = liveRecRefreshSalt > 0
-          ? (Math.abs((Number(m.kpId) || 7) * 31 ^ (liveRecRefreshSalt * 7919)) % 13) - 5
+          ? (Math.abs((Number(m.kpId) || 7) * 31 ^ (liveRecRefreshSalt * 7919)) % 15) - 5
           : 0;
-        const rawScore = 76 + overlap * 5 + ratingPart + liveBoost;
-        const match = Math.min(98, Math.max(70, Math.round(rawScore)));
-        return { movie: m, match, sortScore: rawScore + jitter, reason: hint };
+        const sortScore = overlap * 3.2 + liveBoost + ratingPart + jitter;
+        const match = Math.min(98, Math.max(73, Math.round(70 + sortScore * 0.72)));
+        const primarySeed = seeds[0];
+        const reason = hint || (primarySeed
+          ? `Похоже на «${primarySeed.title}» · ${(m.genres || []).slice(0, 2).join(", ") || m.mediaType}`
+          : `Высокий рейтинг ${m.ratingKp ? m.ratingKp.toFixed(1) : ""}`);
+        return { movie: m, match, sortScore, reason };
       })
-      .sort((a, b) => b.sortScore - a.sortScore)
-      .slice(0, 10);
+      .sort((a, b) => b.sortScore - a.sortScore);
+
+    // MMR-style diversity re-ranking
+    const picked = [];
+    const genreCounts = {};
+    const stems = new Set();
+    const pool = [...scored];
+    while (picked.length < 12 && pool.length) {
+      let bestIdx = 0;
+      let bestVal = -Infinity;
+      for (let i = 0; i < pool.length; i++) {
+        const item = pool[i];
+        const pg = ((item.movie.genres || []).find((g) => !generic.has(String(g).toLowerCase())) || "").toLowerCase();
+        const stem = String(item.movie.title || "").toLowerCase().split(/[:\s]/)[0].slice(0, 8);
+        let adj = item.sortScore;
+        if (pg && (genreCounts[pg] || 0) >= 2) adj -= ((genreCounts[pg] || 0) - 1) * 5.5;
+        if (stem.length >= 4 && stems.has(stem)) adj -= 10;
+        if (adj > bestVal) {
+          bestVal = adj;
+          bestIdx = i;
+        }
+      }
+      const chosen = pool.splice(bestIdx, 1)[0];
+      const pg = ((chosen.movie.genres || []).find((g) => !generic.has(String(g).toLowerCase())) || "").toLowerCase();
+      const stem = String(chosen.movie.title || "").toLowerCase().split(/[:\s]/)[0].slice(0, 8);
+      if (pg) genreCounts[pg] = (genreCounts[pg] || 0) + 1;
+      if (stem.length >= 4) stems.add(stem);
+      picked.push(chosen);
+    }
+    return picked;
   }
 
   function getFilteredCatalog() {
@@ -1761,6 +1868,7 @@
   }
 
   async function resolveWishlistItem(item) {
+    const ownerAtStart = activeOwnerKey();
     const local = CURATED.find((m) => m.title.toLowerCase() === item.rawTitle.toLowerCase());
     let match = local || null;
     if (!match) {
@@ -1772,7 +1880,15 @@
         match = null;
       }
     }
-    state.wishlist = state.wishlist.map((w) => w.id === item.id ? { ...w, searching: false, movie: match } : w);
+    // Guard against account switch or item deletion while async search was in flight (H060)
+    if (activeOwnerKey() !== ownerAtStart) return;
+    if (!state.wishlist.some((w) => w.id === item.id)) return;
+    localMutationRev++;
+    state.wishlist = state.wishlist.map((w) => {
+      if (w.id !== item.id) return w;
+      const isWatched = match ? state.watched.some((m) => m.kpId === match.kpId) : w.completed;
+      return { ...w, searching: false, movie: match, completed: Boolean(w.completed || isWatched) };
+    });
     markWishlistMutated(item.id, false);
     saveState();
     render();
@@ -2145,93 +2261,188 @@
     );
   }
 
+  function getSpotlightMovies() {
+    const recs = computeRecommendations();
+    const out = [];
+    const seen = new Set();
+    for (const r of recs.slice(0, 2)) {
+      if (r.movie && !seen.has(r.movie.kpId)) {
+        seen.add(r.movie.kpId);
+        out.push({ movie: r.movie, match: r.match });
+      }
+    }
+    for (const m of CURATED.filter((x) => x.isFeatured)) {
+      if (!seen.has(m.kpId) && out.length < 5) {
+        seen.add(m.kpId);
+        out.push({ movie: m, match: null });
+      }
+    }
+    return out.length ? out : CURATED.slice(0, 5).map((m) => ({ movie: m, match: null }));
+  }
+
   function renderCatalog() {
-    const featured = CURATED.filter((m) => m.isFeatured);
-    const spot = featured[state.spotlightIndex % featured.length];
+    const spotlightList = getSpotlightMovies();
+    const spotEntry = spotlightList[state.spotlightIndex % spotlightList.length];
+    const spot = spotEntry.movie;
     const isFav = state.favorites.some((m) => m.kpId === spot.kpId);
     const recs = computeRecommendations();
-    const hasSignals = hasAnyRecommendationSignals();
     const displayed = getFilteredCatalog();
     const isSearching = state.searchQuery.trim().length > 0;
+    const showEditorial = !isSearching && state.filter === "Все";
+
+    const top10 = [...CURATED].sort((a, b) => (b.ratingKp || 0) - (a.ratingKp || 0)).slice(0, 10);
+    const seriesShelf = CURATED.filter((m) => m.mediaType === "SERIES").slice(0, 10);
+    const newShelf = CURATED.filter((m) => m.isNewRelease || (m.year || 0) >= 2022).slice(0, 10);
+    const starterPicks = (() => {
+      const want = ["Фантастика", "Триллер", "Драма", "Аниме", "Криминал", "Комедия", "Приключения"];
+      const picked = [];
+      const seen = new Set();
+      for (const g of want) {
+        const hit = CURATED.find((m) => !seen.has(m.kpId) && (m.genres || []).some((x) => x.toLowerCase() === g.toLowerCase()));
+        if (hit) { seen.add(hit.kpId); picked.push(hit); }
+      }
+      return picked.length ? picked : CURATED.slice(0, 7);
+    })();
+    const likedIds = new Set(state.liked.map((m) => m.kpId));
 
     return `
       <div class="top-bar">
         <div>
           <div class="page-title">Mauve</div>
-          <div class="page-sub">Каталог и встроенный плеер</div>
+          <div class="page-sub">Кинотеатр и живые рекомендации</div>
         </div>
-        <div class="search-box">
-          <span style="color:var(--mauve-text-muted)">⌕</span>
-          <input id="catalogSearchInput" type="text" placeholder="Название, сериал или ID" value="${esc(state.searchQuery)}" />
-          ${state.searchQuery ? `<button id="clearSearchBtn" style="color:var(--mauve-text-secondary)">✕</button>` : ""}
+        <div style="display:flex;align-items:center;gap:10px;">
+          <div class="search-box">
+            <span style="color:var(--mauve-text-muted)">⌕</span>
+            <input id="catalogSearchInput" type="text" placeholder="Фильм, сериал или ID Кинопоиска" value="${esc(state.searchQuery)}" />
+            ${state.searchQuery ? `<button id="clearSearchBtn" style="color:var(--mauve-text-secondary)">✕</button>` : ""}
+          </div>
+          <button class="btn-secondary" id="catalogAiRow" style="height:40px;white-space:nowrap;">✦ AI-подбор</button>
         </div>
       </div>
 
-      ${!isSearching ? `
-        <div class="inset-group">
-          <button class="inset-row with-icon" id="catalogAiRow">
-            <span class="row-left">
-              <span class="row-icon">◎</span>
-              <span class="row-text">
-                <span class="row-title">Подбор по описанию</span>
-                <span class="row-sub">Настроение, жанр или похожий фильм</span>
-              </span>
-            </span>
-            <span class="row-trailing">${state.aiModel === "GEMINI" ? "Gemini 2.5 Flash" : "KinoAI"} ›</span>
-          </button>
-        </div>
-
-        <div class="card spotlight">
-          <img class="spotlight-poster" src="${esc(spot.posterUrl)}" alt="${esc(spot.title)}" data-play-id="${esc(spot.kpId)}" />
-          <div>
-            <div class="spotlight-kicker">Фильм вечера</div>
-            <div class="spotlight-title">${esc(spot.title)}</div>
-            <div class="spotlight-meta">${esc([spot.ratingKp.toFixed(1), spot.year, spot.duration, spot.genres.join(" · ")].filter(Boolean).join(" · "))}</div>
-            <div class="spotlight-desc">${esc(spot.synopsis)}</div>
-            <div class="spotlight-actions">
-              <div style="display:flex;gap:10px;">
-                <button class="btn-primary" data-play-id="${esc(spot.kpId)}">▶ Смотреть</button>
-                <button class="btn-secondary ${isFav ? "active" : ""}" id="spotFavBtn">${isFav ? "В избранном" : "Сохранить"}</button>
+      ${showEditorial ? `
+        <div class="editorial-hero">
+          <div class="editorial-hero-bg" style="background-image:url('${esc(spot.posterUrl)}')"></div>
+          <div class="editorial-hero-scrim"></div>
+          <div class="editorial-hero-inner">
+            <div class="editorial-hero-copy">
+              <div class="editorial-hero-eyebrow">${spotEntry.match ? `ПОДОБРАНО ДЛЯ ВАС · ${spotEntry.match}%` : "ФИЛЬМ ВЕЧЕРА"}</div>
+              <div class="editorial-hero-title">${esc(spot.title)}</div>
+              <div class="editorial-hero-meta">
+                ${spot.ratingKp > 0 ? `<span class="hero-rating-pill">★ ${spot.ratingKp.toFixed(1)}</span>` : ""}
+                <span>${esc([spot.year, spot.duration, (spot.genres || []).slice(0, 3).join(" · ")].filter(Boolean).join(" · "))}</span>
               </div>
-              <div class="dots">
-                ${featured.map((_, i) => `<button class="dot ${i === state.spotlightIndex % featured.length ? "active" : ""}" data-spot-idx="${i}"></button>`).join("")}
+              <div class="editorial-hero-desc">${esc(spot.synopsis || "")}</div>
+              <div class="editorial-hero-actions">
+                <button class="btn-primary" id="spotWatchNowBtn">▶ Смотреть</button>
+                <button class="btn-secondary" data-detail-id="${esc(spot.kpId)}">Подробнее</button>
+                <button class="btn-secondary ${isFav ? "active" : ""}" id="spotFavBtn">${isFav ? "✓ В избранном" : "Сохранить"}</button>
               </div>
             </div>
+            <img class="editorial-hero-poster" src="${esc(spot.posterUrl)}" alt="${esc(spot.title)}" data-detail-id="${esc(spot.kpId)}" />
+          </div>
+          <div class="editorial-hero-dots">
+            ${spotlightList.map((_, i) => `<button class="dot ${i === state.spotlightIndex % spotlightList.length ? "active" : ""}" data-spot-idx="${i}"></button>`).join("")}
           </div>
         </div>
 
-        ${(recs.length || hasSignals) ? `
-          <div class="section-header">
-            <div>
-              <div class="section-title">Для вас</div>
-              <div class="section-sub">${liveRecLoading ? "Обновляем живую подборку…" : `${state.basis === "LIKED" ? "По лайкам и избранному" : "По истории просмотров"} · Живой подбор`}</div>
-            </div>
-            <div style="display:flex;align-items:center;gap:8px;">
+        <div class="section-header" style="margin-top:6px;">
+          <div>
+            <div class="section-title">${recs.length ? "Для вас" : "Соберите свой вкус"}</div>
+            <div class="section-sub">${recs.length
+              ? (liveRecLoading ? "Обновляем живую подборку…" : `Живой подбор · ${state.basis === "LIKED" ? "по лайкам" : "по просмотрам"}`)
+              : "Отметьте ♥ пару любимых фильмов — сразу подберём похожее"}</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            ${recs.length ? `
               <div class="segmented">
                 <button class="seg-btn ${state.basis === "WATCHED" ? "active" : ""}" data-basis="WATCHED">По просмотрам</button>
                 <button class="seg-btn ${state.basis === "LIKED" ? "active" : ""}" data-basis="LIKED">По лайкам</button>
               </div>
-              <button class="btn-secondary" id="refreshRecsBtn" style="height:34px;padding:0 11px;" title="Обновить живую подборку">${liveRecLoading ? "…" : "↻"}</button>
-            </div>
+              <button class="btn-secondary" id="refreshRecsBtn" style="height:34px;padding:0 12px;" title="Обновить живую подборку">${liveRecLoading ? "…" : "↻ Обновить"}</button>
+            ` : ""}
           </div>
-          ${recs.length ? `
-            <div class="movie-shelf">
-              ${recs.map((r) => renderMovieCardHtml(
-                r.movie,
-                r.movie.ratingKp > 0 ? `${r.match}% · ${r.movie.ratingKp.toFixed(1)}` : `${r.match}% · Живой`
-              )).join("")}
-            </div>
-          ` : `
-            <div class="card" style="padding:16px;">
-              <div class="section-sub">${state.basis === "LIKED" ? "Поставьте лайк или добавьте фильм в избранное — здесь сразу появится живая подборка." : "Отметьте просмотренный фильм — здесь сразу появится живая подборка."}</div>
-            </div>
-          `}
-        ` : ""}
+        </div>
+        ${recs.length ? `
+          <div class="movie-shelf">
+            ${recs.map((r) => `
+              <div class="movie-card rec-card" data-play-id="${esc(r.movie.kpId)}">
+                <div class="poster-wrap">
+                  <img class="movie-poster" src="${esc(r.movie.posterUrl)}" alt="${esc(r.movie.title)}" loading="lazy" />
+                  <span class="poster-match-badge">${r.match}%</span>
+                  ${r.movie.ratingKp > 0 ? `<span class="poster-rating-badge">★ ${r.movie.ratingKp.toFixed(1)}</span>` : ""}
+                </div>
+                <div class="movie-info">
+                  <div class="movie-title">${esc(r.movie.title)}</div>
+                  <div class="rec-reason">${esc(r.reason)}</div>
+                </div>
+              </div>
+            `).join("")}
+          </div>
+        ` : `
+          <div class="movie-shelf">
+            ${starterPicks.map((m) => `
+              <div class="movie-card starter-card" data-play-id="${esc(m.kpId)}">
+                <div class="poster-wrap">
+                  <img class="movie-poster" src="${esc(m.posterUrl)}" alt="${esc(m.title)}" loading="lazy" />
+                  ${m.ratingKp > 0 ? `<span class="poster-rating-badge">★ ${m.ratingKp.toFixed(1)}</span>` : ""}
+                  <button class="starter-like-btn ${likedIds.has(m.kpId) ? "active" : ""}" data-starter-like="${esc(m.kpId)}" title="Нравится">${likedIds.has(m.kpId) ? "♥" : "♡"}</button>
+                </div>
+                <div class="movie-info">
+                  <div class="movie-title">${esc(m.title)}</div>
+                  <div class="movie-meta">${esc((m.genres || [])[0] || m.mediaType)}</div>
+                </div>
+              </div>
+            `).join("")}
+          </div>
+        `}
       ` : ""}
 
       <div class="filter-row">
         ${FILTERS.map((f) => `<button class="filter-chip ${state.filter === f ? "active" : ""}" data-filter="${esc(f)}">${esc(f)}</button>`).join("")}
       </div>
+
+      ${showEditorial ? `
+        <div class="section-header">
+          <div>
+            <div class="section-title">Топ 10 по рейтингу</div>
+            <div class="section-sub">Кинопоиск</div>
+          </div>
+        </div>
+        <div class="movie-shelf">
+          ${top10.map((m, idx) => `
+            <div class="top10-item" data-play-id="${esc(m.kpId)}">
+              <div class="top10-rank">${idx + 1}</div>
+              ${renderMovieCardHtml(m)}
+            </div>
+          `).join("")}
+        </div>
+
+        ${seriesShelf.length ? `
+          <div class="section-header">
+            <div>
+              <div class="section-title">Сериалы на выходные</div>
+              <div class="section-sub">Высокий рейтинг</div>
+            </div>
+          </div>
+          <div class="movie-shelf">
+            ${seriesShelf.map((m) => renderMovieCardHtml(m)).join("")}
+          </div>
+        ` : ""}
+
+        ${newShelf.length ? `
+          <div class="section-header">
+            <div>
+              <div class="section-title">Новинки и хиты</div>
+              <div class="section-sub">Свежее в каталоге</div>
+            </div>
+          </div>
+          <div class="movie-shelf">
+            ${newShelf.map((m) => renderMovieCardHtml(m)).join("")}
+          </div>
+        ` : ""}
+      ` : ""}
 
       <div class="section-header">
         <div class="section-title">${isSearching ? `Найдено · ${displayed.length}` : (state.filter === "Все" ? "Каталог" : esc(state.filter))}</div>
@@ -2573,18 +2784,19 @@
             <div class="section-sub">${activeStream ? `Источник: ${esc(activeStream.label)}` : (playerStreamsLoading ? "Подбираем рабочий поток..." : "Встроенный плеер")}</div>
           </div>
         </div>
-        ${activeStream ? `<a class="btn-secondary" href="${esc(activeStream.directUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Открыть отдельно ↗</a>` : ""}
+        ${activeStream && isSafeStreamUrl(activeStream.directUrl, false) ? `<a class="btn-secondary" href="${esc(activeStream.directUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Открыть отдельно ↗</a>` : ""}
       </div>
 
       <div class="player-layout">
         <div>
-          <div class="player-frame-wrap">
-            ${activeStream ? `
+          <div class="player-frame-wrap" id="playerFrameHost">
+            ${activeStream && isSafeStreamUrl(activeStream.embedUrl, true) ? `
               <iframe
                 id="playerIframe"
                 src="${esc(activeStream.embedUrl)}"
                 allowfullscreen
                 allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
+                sandbox="allow-scripts allow-same-origin allow-forms allow-presentation"
                 referrerpolicy="no-referrer"
               ></iframe>
             ` : `
@@ -3332,6 +3544,7 @@
     };
     el.querySelector("#miniCloseBtn").onclick = (e) => {
       e.stopPropagation();
+      destroyParkedPlayerIframe();
       state.miniPlayerVisible = false;
       state.activePlayerMovie = null;
       render();
@@ -3519,9 +3732,24 @@
       renderModal();
     });
 
+    main.querySelector("#spotWatchNowBtn")?.addEventListener("click", () => {
+      const list = getSpotlightMovies();
+      const target = list[state.spotlightIndex % list.length]?.movie;
+      if (target) openMovie(target);
+    });
+
     main.querySelector("#spotFavBtn")?.addEventListener("click", () => {
-      const featured = CURATED.filter((m) => m.isFeatured);
-      toggleInList("favorites", featured[state.spotlightIndex % featured.length]);
+      const list = getSpotlightMovies();
+      const target = list[state.spotlightIndex % list.length]?.movie;
+      if (target) toggleInList("favorites", target);
+    });
+
+    main.querySelectorAll("[data-starter-like]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const m = findMovieAny(btn.dataset.starterLike);
+        if (m) toggleInList("liked", m);
+      });
     });
 
     main.querySelectorAll("[data-spot-idx]").forEach((b) => {
@@ -3906,7 +4134,8 @@
       const activeStream = playerStreams.find((s) => s.id === activeStreamId) || playerStreams[0] || null;
       const nextSig = `${state.activePlayerMovie.kpId}::${activeStream?.embedUrl || ""}::${playerStreamsLoading ? "loading" : "ready"}::${playerStreamError || ""}`;
       const existingFrame = document.getElementById("playerIframe");
-      if (!forcePlayerRemount && existingFrame && mountedPlayerSignature === nextSig) {
+      const inMain = existingFrame && main.contains(existingFrame);
+      if (!forcePlayerRemount && inMain && mountedPlayerSignature === nextSig) {
         // Keep the live video iframe intact (prevents fullscreen exit/crash on button clicks or sync!)
         updatePlayerButtonsInPlace();
         renderUpdateBanner();
@@ -3914,10 +4143,29 @@
         renderModal();
         return;
       }
+      const parkedFrame = (!forcePlayerRemount && mountedPlayerSignature === nextSig && existingFrame && !inMain)
+        ? existingFrame
+        : null;
+      if (parkedFrame) {
+        parkLivePlayerIframe();
+      } else {
+        destroyParkedPlayerIframe();
+      }
       main.innerHTML = renderPlayer();
+      if (parkedFrame) {
+        const host = main.querySelector("#playerFrameHost");
+        const freshFrame = main.querySelector("#playerIframe");
+        if (host && freshFrame) {
+          host.replaceChild(parkedFrame, freshFrame);
+        }
+      }
       mountedPlayerSignature = nextSig;
     } else {
-      mountedPlayerSignature = "";
+      if (state.miniPlayerVisible && state.activePlayerMovie) {
+        parkLivePlayerIframe();
+      } else {
+        destroyParkedPlayerIframe();
+      }
       if (state.activeTab === "catalog") main.innerHTML = renderCatalog();
       else if (state.activeTab === "wishlist") main.innerHTML = renderWishlist();
       else if (state.activeTab === "watched") main.innerHTML = renderWatched();
@@ -4001,7 +4249,7 @@
       }
     })
     .catch(() => {
-      if (versionEl) versionEl.textContent = "Mauve v1.4.2";
+      if (versionEl) versionEl.textContent = "Mauve v1.4.3";
     });
 
   render();

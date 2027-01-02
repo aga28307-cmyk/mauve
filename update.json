@@ -1,22 +1,22 @@
 {
   "publishedAt": "2027-01-02",
-  "releaseNotes": "Этап 2 исправлений по итогам 50-агентного аудита (32 высокоприоритетных бага на Android) + публичный онлайн-репозиторий Cydia для iPad (iOS 9) с .deb пакетом v1.4.2.",
+  "releaseNotes": "Большой редизайн главного экрана (Android и Windows PC), полностью переработанный движок рекомендаций с графом похожих фильмов и MMR-диверсификацией, а также Этап 3 исправлений High-багов для Windows PC и iPad (iOS 9) + обновление Cydia v1.4.3.",
   "mandatory": false,
   "android": {
-    "versionName": "1.4.2",
-    "versionCode": 18,
-    "downloadUrl": "https://github.com/aga28307-cmyk/mauve/releases/download/v1.4.2/mauve-1.4.2-release.apk",
-    "fileSizeBytes": 8270718,
-    "sha256": "f2cfbd08dd7286e1a4462d3c12b13fd03f489a1687a888cca7d99972c1475e31",
-    "releaseNotes": "Удалены неиспользуемые зависимости CameraX/Location, добавлены проверки API в MainActivity, исправлены кэш и числовые названия в поиске, CancellationException в Auth/Updater, SHA-256 и Content-Length проверка APK, надёжная перемотка и выбор дорожки в плеере, защита от потери прогресса и гонок авторизации, IME-отступы и блокировка свайпа в шторках, фикс SwipeRow, семантические цвета и контрастность тем.",
+    "versionName": "1.4.3",
+    "versionCode": 19,
+    "downloadUrl": "https://github.com/aga28307-cmyk/mauve/releases/download/v1.4.3/mauve-1.4.3-release.apk",
+    "fileSizeBytes": 8319870,
+    "sha256": "4197a65e29f063b2b27243f06a41a8cb966e47d311d3d2a9c2b976a99956c227",
+    "releaseNotes": "Новый редакционный главный экран в стиле Apple TV+ / iOS Native Mauve (полноэкранный Hero-баннер с автоперелистыванием, широкие карточки «Продолжить», «Топ 10 по рейтингу», «Сериалы на выходные», «Новинки и хиты», быстрый выбор вкуса). Переработанный движок живых рекомендаций (Kinopoisk Suggest V2 + граф похожих тайтлов, фильтр качества, MMR-разнообразие и плавный фолбэк между просмотрами и лайками).",
     "mandatory": false
   },
   "windows": {
-    "versionName": "1.4.2",
-    "downloadUrl": "https://github.com/aga28307-cmyk/mauve/releases/download/v1.4.2/Mauve-Setup-1.4.2.exe",
-    "fileSizeBytes": 30065212,
-    "sha256": "6bc29cc97b645b49b74f36925fc3d4b20dd13fa075acf03da673be1f3ea1e8a5",
-    "releaseNotes": "Синхронизация версии v1.4.2 с Android и iPad (репозиторий Cydia для iOS 9).",
+    "versionName": "1.4.3",
+    "downloadUrl": "https://github.com/aga28307-cmyk/mauve/releases/download/v1.4.3/Mauve-Setup-1.4.3.exe",
+    "fileSizeBytes": 30067688,
+    "sha256": "9e64ead24b07ad5c1d65b83e1e10509949d74706ad2388038e89c8d8b37ee8d7",
+    "releaseNotes": "Новый главный экран и умные рекомендации с MMR-разнообразием, шифрование токенов сессии через Windows DPAPI + AES-256-GCM, сохранение активного плеера при сворачивании в мини-плеер, защита от SSRF в зеркалах и безопасный iframe-sandbox.",
     "mandatory": false
   }
 }

@@ -75,7 +75,18 @@ static const NSUInteger kMVMaxHlsMetaEntries = 2000;
     if (urlStr.length == 0) return NO;
     NSURL *u = [NSURL URLWithString:urlStr];
     NSString *scheme = [u.scheme lowercaseString];
-    return [scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"];
+    if (!([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"])) return NO;
+    NSString *host = [u.host lowercaseString];
+    if (host.length == 0) return NO;
+    if ([host isEqualToString:@"localhost"] ||
+        [host hasPrefix:@"127."] ||
+        [host hasPrefix:@"10."] ||
+        [host hasPrefix:@"192.168."] ||
+        [host hasPrefix:@"169.254."] ||
+        [host isEqualToString:@"::1"]) {
+        return NO;
+    }
+    return YES;
 }
 
 - (BOOL)start {
@@ -169,7 +180,7 @@ static const NSUInteger kMVMaxHlsMetaEntries = 2000;
                                                     audioNames:audioNames
                                                     audioIndex:audioIdx
                                                      maxHeight:maxH];
-            NSData *outData = [rewritten dataUsingEncoding:NSUTF8StringEncoding];
+            NSData *outData = [rewritten dataUsingEncoding:NSUTF8StringEncoding] ?: [NSData data];
             GCDWebServerDataResponse *outResp = [GCDWebServerDataResponse responseWithData:outData
                                                                                contentType:@"application/vnd.apple.mpegurl"];
             outResp.cacheControlMaxAge = 0;
@@ -199,7 +210,7 @@ static const NSUInteger kMVMaxHlsMetaEntries = 2000;
             if (!text) text = [[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding];
             NSURL *baseURL = resp.URL ?: [NSURL URLWithString:upstreamStr];
             NSString *rewritten = [MVHLSRewriter rewriteVariant:text ?: @"" base:baseURL];
-            NSData *outData = [rewritten dataUsingEncoding:NSUTF8StringEncoding];
+            NSData *outData = [rewritten dataUsingEncoding:NSUTF8StringEncoding] ?: [NSData data];
             GCDWebServerDataResponse *outResp = [GCDWebServerDataResponse responseWithData:outData
                                                                                contentType:@"application/vnd.apple.mpegurl"];
             outResp.cacheControlMaxAge = 0;
@@ -221,22 +232,39 @@ static const NSUInteger kMVMaxHlsMetaEntries = 2000;
             return;
         }
 
-        [[MVNetwork shared] GET:upstreamStr headers:upstreamHeaders timeout:25.0 completion:^(NSData *data, NSHTTPURLResponse *resp, NSError *error) {
+        NSMutableDictionary<NSString *, NSString *> *segHeaders = [upstreamHeaders mutableCopy];
+        NSString *rangeHdr = request.headers[@"Range"] ?: request.headers[@"range"];
+        if (rangeHdr.length > 0) {
+            segHeaders[@"Range"] = rangeHdr;
+        }
+
+        [[MVNetwork shared] GET:upstreamStr headers:segHeaders timeout:25.0 completion:^(NSData *data, NSHTTPURLResponse *resp, NSError *error) {
             if (error || !resp || resp.statusCode >= 400 || data.length == 0) {
                 MVLog(@"Proxy SEG 502 status=%ld err=%@", (long)(resp ? resp.statusCode : 0), error.localizedDescription ?: @"-");
                 completion([GCDWebServerResponse responseWithStatusCode:502]);
                 return;
             }
             NSString *ct = nil;
+            NSString *contentRange = nil;
+            NSString *acceptRanges = nil;
             for (NSString *k in resp.allHeaderFields) {
                 if ([k caseInsensitiveCompare:@"Content-Type"] == NSOrderedSame) {
                     ct = [resp.allHeaderFields[k] description];
-                    break;
+                } else if ([k caseInsensitiveCompare:@"Content-Range"] == NSOrderedSame) {
+                    contentRange = [resp.allHeaderFields[k] description];
+                } else if ([k caseInsensitiveCompare:@"Accept-Ranges"] == NSOrderedSame) {
+                    acceptRanges = [resp.allHeaderFields[k] description];
                 }
             }
             if (ct.length == 0) ct = @"video/mp2t";
             GCDWebServerDataResponse *outResp = [GCDWebServerDataResponse responseWithData:data contentType:ct];
-            outResp.statusCode = 200;
+            outResp.statusCode = (resp.statusCode == 206 && contentRange.length > 0) ? 206 : 200;
+            if (contentRange.length > 0 && outResp.statusCode == 206) {
+                [outResp setValue:contentRange forAdditionalHeader:@"Content-Range"];
+            }
+            if (acceptRanges.length > 0) {
+                [outResp setValue:acceptRanges forAdditionalHeader:@"Accept-Ranges"];
+            }
             outResp.cacheControlMaxAge = 0;
             completion(outResp);
         }];

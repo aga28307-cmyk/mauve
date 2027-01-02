@@ -1,4 +1,5 @@
 #import "MVPlayerViewController.h"
+#import <AVFoundation/AVFoundation.h>
 #import <CoreMedia/CoreMedia.h>
 #import "MVLocalProxy.h"
 #import "MVStore.h"
@@ -30,9 +31,22 @@ static void *kMVPlayerItemStatusContext = &kMVPlayerItemStatusContext;
     self.view.backgroundColor = [UIColor blackColor];
 }
 
+- (void)configureAudioSessionForPlayback {
+    NSError *err = nil;
+    AVAudioSession *session = [AVAudioSession sharedInstance];
+    [session setCategory:AVAudioSessionCategoryPlayback error:&err];
+    if (!err) {
+        [session setActive:YES error:&err];
+    }
+    if (err) {
+        MVLog(@"Player: AVAudioSession warning: %@", err.localizedDescription);
+    }
+}
+
 - (void)playWithContext:(MVPlayContext *)context {
     self.context = context;
     self.cleanedUp = NO;
+    [self configureAudioSessionForPlayback];
 
     MVLocalProxy *proxy = [MVLocalProxy shared];
     if (!proxy.running) {
@@ -144,7 +158,7 @@ static void *kMVPlayerItemStatusContext = &kMVPlayerItemStatusContext;
 
 - (void)viewDidDisappear:(BOOL)animated {
     [super viewDidDisappear:animated];
-    if (self.isBeingDismissed) {
+    if (self.isBeingDismissed || [self isMovingFromParentViewController]) {
         [self saveCurrentProgressForceWatched:NO];
         [self cleanupAllObservers];
     }
