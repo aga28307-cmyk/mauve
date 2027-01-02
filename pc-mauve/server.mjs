@@ -2,7 +2,7 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { spawn } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
 import {
   authRegister,
   authSignIn,
@@ -1383,6 +1383,43 @@ const server = http.createServer(async (req, res) => {
       const ref = reqUrl.searchParams.get("ref") || "";
       const pl = reqUrl.searchParams.get("pl") || "";
       return await handleHlsProxy(req, res, targetUrl, ref, pl);
+    }
+
+    if (pathname === "/api/player/external" && req.method === "POST") {
+      const body = JSON.parse((await readBody(req)).toString("utf-8") || "{}");
+      const targetUrl = String(body.url || "").trim();
+      const title = String(body.title || "Mauve").replace(/[\r\n]/g, " ").slice(0, 120);
+      if (!isSafePublicHttpOrigin(targetUrl)) {
+        return sendJson(res, 400, { error: "Некорректная ссылка потока" });
+      }
+      const candidates = [
+        { name: "mpv", bins: ["mpv.exe", "C:\\Program Files\\mpv\\mpv.exe", path.join(process.env.LOCALAPPDATA || "", "Programs", "mpv", "mpv.exe")] },
+        { name: "vlc", bins: ["vlc.exe", "C:\\Program Files\\VideoLAN\\VLC\\vlc.exe", "C:\\Program Files (x86)\\VideoLAN\\VLC\\vlc.exe"] }
+      ];
+      let chosen = null;
+      for (const c of candidates) {
+        for (const b of c.bins) {
+          if (path.isAbsolute(b)) {
+            if (fs.existsSync(b)) { chosen = { name: c.name, bin: b }; break; }
+          } else {
+            try {
+              const found = execFileSync("where.exe", [b], { encoding: "utf-8", windowsHide: true, timeout: 1500 })
+                .split(/\r?\n/)[0]?.trim();
+              if (found && fs.existsSync(found)) { chosen = { name: c.name, bin: found }; break; }
+            } catch { /* not in PATH */ }
+          }
+        }
+        if (chosen) break;
+      }
+      if (!chosen) {
+        return sendJson(res, 404, { error: "Не найден MPV или VLC. Установите MPV или VLC для внешнего плеера." });
+      }
+      const args = chosen.name === "mpv"
+        ? [`--force-media-title=${title}`, "--ontop", targetUrl]
+        : [`--meta-title=${title}`, targetUrl];
+      const child = spawn(chosen.bin, args, { detached: true, stdio: "ignore", windowsHide: false });
+      child.unref();
+      return sendJson(res, 200, { launched: true, player: chosen.name });
     }
 
     if (pathname === "/api/movie-details" && req.method === "GET") {

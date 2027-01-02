@@ -18,6 +18,16 @@ static void *kMVPlayerItemStatusContext = &kMVPlayerItemStatusContext;
 @property (nonatomic, assign) BOOL didInitialSeek;
 @property (nonatomic, assign) BOOL cleanedUp;
 @property (nonatomic, strong) id timeObserver;
+// Non-modal Auto-Next Episode countdown & Night Sleep Timer (#73, #74)
+@property (nonatomic, strong) UIView *nextEpisodeBanner;
+@property (nonatomic, strong) UILabel *nextEpisodeLabel;
+@property (nonatomic, strong) NSTimer *nextEpisodeTimer;
+@property (nonatomic, assign) NSInteger nextEpisodeCountdown;
+@property (nonatomic, assign) NSInteger pendingNextSeason;
+@property (nonatomic, strong) MVEpisode *pendingNextEpisode;
+@property (nonatomic, strong) UIButton *sleepTimerButton;
+@property (nonatomic, strong) NSTimer *sleepTimer;
+@property (nonatomic, assign) NSInteger sleepRemainingSeconds;
 @end
 
 @implementation MVPlayerViewController
@@ -29,6 +39,103 @@ static void *kMVPlayerItemStatusContext = &kMVPlayerItemStatusContext;
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = [UIColor blackColor];
+    [self setupSleepTimerOverlayButton];
+}
+
+- (void)setupSleepTimerOverlayButton {
+    if (self.sleepTimerButton || !self.contentOverlayView) return;
+    UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
+    btn.frame = CGRectMake(self.contentOverlayView.bounds.size.width - 116.0, 56.0, 102.0, 32.0);
+    btn.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleBottomMargin;
+    btn.backgroundColor = [UIColor colorWithRed:0x16/255.0 green:0x0F/255.0 blue:0x13/255.0 alpha:0.62];
+    btn.layer.cornerRadius = 16.0;
+    btn.layer.borderWidth = 1.0;
+    btn.layer.borderColor = [UIColor colorWithRed:0xC9/255.0 green:0xA6/255.0 blue:0xB6/255.0 alpha:0.45].CGColor;
+    [btn setTitle:@"☾ Сон" forState:UIControlStateNormal];
+    [btn setTitleColor:[UIColor colorWithRed:0xF2/255.0 green:0xEA/255.0 blue:0xEE/255.0 alpha:0.90] forState:UIControlStateNormal];
+    btn.titleLabel.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightMedium];
+    [btn addTarget:self action:@selector(sleepTimerButtonTapped:) forControlEvents:UIControlEventTouchUpInside];
+    [self.contentOverlayView addSubview:btn];
+    self.sleepTimerButton = btn;
+}
+
+- (void)sleepTimerButtonTapped:(UIButton *)sender {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Ночной таймер сна"
+                                                                message:@"Плавное затухание звука за 15 сек до паузы"
+                                                         preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    NSArray<NSNumber *> *mins = @[@0, @15, @30, @45, @60];
+    for (NSNumber *m in mins) {
+        NSInteger v = m.integerValue;
+        NSString *lbl = (v == 0) ? @"Выключить таймер" : [NSString stringWithFormat:@"%ld мин", (long)v];
+        [ac addAction:[UIAlertAction actionWithTitle:lbl style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            (void)a;
+            [weakSelf setSleepTimerMinutes:v];
+        }]];
+    }
+    [ac addAction:[UIAlertAction actionWithTitle:@"Отмена" style:UIAlertActionStyleCancel handler:nil]];
+    ac.popoverPresentationController.sourceView = sender;
+    ac.popoverPresentationController.sourceRect = sender.bounds;
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)setSleepTimerMinutes:(NSInteger)minutes {
+    [self.sleepTimer invalidate];
+    self.sleepTimer = nil;
+    self.sleepRemainingSeconds = (minutes > 0) ? (minutes * 60) : 0;
+    if (self.player) self.player.volume = 1.0f;
+    if (self.sleepRemainingSeconds <= 0) {
+        [self.sleepTimerButton setTitle:@"☾ Сон" forState:UIControlStateNormal];
+        return;
+    }
+    [self updateSleepTimerButtonTitle];
+    self.sleepTimer = [NSTimer scheduledTimerWithTimeInterval:1.0
+                                                       target:self
+                                                     selector:@selector(sleepTimerTick)
+                                                     userInfo:nil
+                                                      repeats:YES];
+}
+
+- (void)updateSleepTimerButtonTitle {
+    if (self.sleepRemainingSeconds <= 0) {
+        [self.sleepTimerButton setTitle:@"☾ Сон" forState:UIControlStateNormal];
+        return;
+    }
+    NSInteger m = self.sleepRemainingSeconds / 60;
+    NSInteger s = self.sleepRemainingSeconds % 60;
+    NSString *txt = [NSString stringWithFormat:@"☾ %ld:%02ld", (long)m, (long)s];
+    [self.sleepTimerButton setTitle:txt forState:UIControlStateNormal];
+}
+
+- (void)sleepTimerTick {
+    if (self.sleepRemainingSeconds <= 0) {
+        [self.sleepTimer invalidate];
+        self.sleepTimer = nil;
+        return;
+    }
+    self.sleepRemainingSeconds -= 1;
+    // Smooth 15-second audio fade-out before pausing (#74)
+    if (self.sleepRemainingSeconds <= 15 && self.player) {
+        self.player.volume = MAX(0.0f, (float)self.sleepRemainingSeconds / 15.0f);
+    }
+    [self updateSleepTimerButtonTitle];
+    if (self.sleepRemainingSeconds == 0) {
+        [self.sleepTimer invalidate];
+        self.sleepTimer = nil;
+        [self.player pause];
+        [self saveCurrentProgressForceWatched:NO];
+        if (self.player) self.player.volume = 1.0f;
+        [self.sleepTimerButton setTitle:@"☾ Пауза" forState:UIControlStateNormal];
+    }
+}
+
+- (void)dismissNextEpisodeBanner {
+    [self.nextEpisodeTimer invalidate];
+    self.nextEpisodeTimer = nil;
+    [self.nextEpisodeBanner removeFromSuperview];
+    self.nextEpisodeBanner = nil;
+    self.nextEpisodeLabel = nil;
+    self.pendingNextEpisode = nil;
 }
 
 - (void)configureAudioSessionForPlayback {
@@ -141,6 +248,9 @@ static void *kMVPlayerItemStatusContext = &kMVPlayerItemStatusContext;
     if (self.cleanedUp) return;
     self.cleanedUp = YES;
 
+    [self dismissNextEpisodeBanner];
+    [self.sleepTimer invalidate];
+    self.sleepTimer = nil;
     [self detachItemObservers];
 
     if (self.timeObserver && self.player) {
@@ -324,26 +434,83 @@ static void *kMVPlayerItemStatusContext = &kMVPlayerItemStatusContext;
         return;
     }
 
-    if (self.presentedViewController) return;
-    NSString *msg = [NSString stringWithFormat:@"Включить Сезон %ld, серию %@?", (long)nextSeason, nextEp.episode];
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Следующая серия?"
-                                                                message:msg
-                                                         preferredStyle:UIAlertControllerStyleAlert];
-    __weak typeof(self) weakSelf = self;
-    [ac addAction:[UIAlertAction actionWithTitle:@"Следующая серия" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        (void)a;
-        weakSelf.context.season = nextSeason;
-        weakSelf.context.episode = nextEp.episode;
-        weakSelf.context.rawHls = nextEp.rawHls;
-        weakSelf.context.resumeSeconds = 0;
-        [weakSelf loadCurrentContextIntoPlayer];
-    }]];
-    [ac addAction:[UIAlertAction actionWithTitle:@"Закрыть" style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) {
-        (void)a;
-        [weakSelf cleanupAllObservers];
-        [weakSelf dismissViewControllerAnimated:YES completion:nil];
-    }]];
-    [self presentViewController:ac animated:YES completion:nil];
+    // Non-modal 5-second Auto-Next Episode countdown card inside contentOverlayView (#73)
+    [self dismissNextEpisodeBanner];
+    if (!self.contentOverlayView) return;
+
+    self.pendingNextSeason = nextSeason;
+    self.pendingNextEpisode = nextEp;
+    self.nextEpisodeCountdown = 5;
+
+    CGFloat w = MIN(340.0, self.contentOverlayView.bounds.size.width - 32.0);
+    CGFloat h = 92.0;
+    UIView *card = [[UIView alloc] initWithFrame:CGRectMake(self.contentOverlayView.bounds.size.width - w - 18.0,
+                                                            self.contentOverlayView.bounds.size.height - h - 76.0,
+                                                            w, h)];
+    card.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
+    card.backgroundColor = [UIColor colorWithRed:0x1C/255.0 green:0x14/255.0 blue:0x19/255.0 alpha:0.92];
+    card.layer.cornerRadius = 14.0;
+    card.layer.borderWidth = 1.0;
+    card.layer.borderColor = [UIColor colorWithRed:0xC9/255.0 green:0xA6/255.0 blue:0xB6/255.0 alpha:0.50].CGColor;
+
+    UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(14.0, 12.0, w - 28.0, 24.0)];
+    lbl.textColor = [UIColor colorWithRed:0xF2/255.0 green:0xEA/255.0 blue:0xEE/255.0 alpha:1.0];
+    lbl.font = [UIFont boldSystemFontOfSize:14.0];
+    lbl.text = [NSString stringWithFormat:@"С%ld Е%@ · через 5 сек", (long)nextSeason, nextEp.episode];
+    [card addSubview:lbl];
+
+    UIButton *playNow = [UIButton buttonWithType:UIButtonTypeSystem];
+    playNow.frame = CGRectMake(14.0, 44.0, (w - 38.0) * 0.62, 34.0);
+    playNow.backgroundColor = [UIColor colorWithRed:0xC9/255.0 green:0xA6/255.0 blue:0xB6/255.0 alpha:1.0];
+    playNow.layer.cornerRadius = 10.0;
+    [playNow setTitle:@"▶ Смотреть сейчас" forState:UIControlStateNormal];
+    [playNow setTitleColor:[UIColor colorWithRed:0x14/255.0 green:0x0E/255.0 blue:0x12/255.0 alpha:1.0] forState:UIControlStateNormal];
+    playNow.titleLabel.font = [UIFont boldSystemFontOfSize:13.0];
+    [playNow addTarget:self action:@selector(startPendingNextEpisodeNow) forControlEvents:UIControlEventTouchUpInside];
+    [card addSubview:playNow];
+
+    UIButton *cancelBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    cancelBtn.frame = CGRectMake(CGRectGetMaxX(playNow.frame) + 10.0, 44.0, (w - 38.0) * 0.38, 34.0);
+    cancelBtn.backgroundColor = [UIColor colorWithRed:0x2B/255.0 green:0x1F/255.0 blue:0x26/255.0 alpha:1.0];
+    cancelBtn.layer.cornerRadius = 10.0;
+    [cancelBtn setTitle:@"Отмена" forState:UIControlStateNormal];
+    [cancelBtn setTitleColor:[UIColor colorWithRed:0xF2/255.0 green:0xEA/255.0 blue:0xEE/255.0 alpha:0.9] forState:UIControlStateNormal];
+    cancelBtn.titleLabel.font = [UIFont systemFontOfSize:13.0];
+    [cancelBtn addTarget:self action:@selector(dismissNextEpisodeBanner) forControlEvents:UIControlEventTouchUpInside];
+    [card addSubview:cancelBtn];
+
+    [self.contentOverlayView addSubview:card];
+    self.nextEpisodeBanner = card;
+    self.nextEpisodeLabel = lbl;
+    self.nextEpisodeTimer = [NSTimer scheduledTimerWithTimeInterval:1.0
+                                                             target:self
+                                                           selector:@selector(nextEpisodeTimerTick)
+                                                           userInfo:nil
+                                                            repeats:YES];
+}
+
+- (void)nextEpisodeTimerTick {
+    self.nextEpisodeCountdown -= 1;
+    if (self.nextEpisodeCountdown <= 0) {
+        [self startPendingNextEpisodeNow];
+        return;
+    }
+    self.nextEpisodeLabel.text = [NSString stringWithFormat:@"С%ld Е%@ · через %ld сек",
+                                  (long)self.pendingNextSeason,
+                                  self.pendingNextEpisode.episode ?: @"",
+                                  (long)self.nextEpisodeCountdown];
+}
+
+- (void)startPendingNextEpisodeNow {
+    MVEpisode *ep = self.pendingNextEpisode;
+    NSInteger season = self.pendingNextSeason;
+    [self dismissNextEpisodeBanner];
+    if (!ep) return;
+    self.context.season = season;
+    self.context.episode = ep.episode;
+    self.context.rawHls = ep.rawHls;
+    self.context.resumeSeconds = 0;
+    [self loadCurrentContextIntoPlayer];
 }
 
 @end

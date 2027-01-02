@@ -167,7 +167,45 @@
         </div>
       </div>
 
-      <div class="sidebar-version" id="sidebarVersion">Mauve v1.6.0</div>
+      <div class="inset-section">
+        <div class="inset-label">Приватность и бэкап</div>
+        <div class="inset-group">
+          <button class="inset-row with-icon" id="btnToggleIncognito">
+            <span class="row-left">
+              <span class="row-icon">◌</span>
+              <span class="row-text">
+                <span class="row-title">Режим инкогнито</span>
+                <span class="row-sub" id="sidebarIncognitoSub">Выкл · история сохраняется</span>
+              </span>
+            </span>
+            <span class="row-trailing" id="sidebarIncognitoBadge">Выкл</span>
+          </button>
+          <button class="inset-row with-icon" id="btnExportJson">
+            <span class="row-left">
+              <span class="row-icon">⤓</span>
+              <span class="row-text"><span class="row-title">Экспорт бэкапа (JSON)</span></span>
+            </span>
+            <span class="row-trailing">›</span>
+          </button>
+          <button class="inset-row with-icon" id="btnExportCsv">
+            <span class="row-left">
+              <span class="row-icon">▤</span>
+              <span class="row-text"><span class="row-title">Экспорт таблицы (CSV)</span></span>
+            </span>
+            <span class="row-trailing">›</span>
+          </button>
+          <button class="inset-row with-icon" id="btnImportJson">
+            <span class="row-left">
+              <span class="row-icon">⤒</span>
+              <span class="row-text"><span class="row-title">Импорт бэкапа (JSON)</span></span>
+            </span>
+            <span class="row-trailing">›</span>
+          </button>
+          <input type="file" id="importJsonFileInput" accept=".json,application/json" style="display:none;" />
+        </div>
+      </div>
+
+      <div class="sidebar-version" id="sidebarVersion">Mauve v1.7.0</div>
     </aside>
 
     <!-- Main Scrollable Viewport -->

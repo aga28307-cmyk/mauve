@@ -34,11 +34,15 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.CloudSync
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ImageSearch
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -77,6 +81,10 @@ fun CinemaSideDrawerContent(
     onOpenFavorites: () -> Unit,
     onOpenWishlistImport: () -> Unit,
     onPlayRandomMovie: () -> Unit,
+    onToggleIncognitoMode: () -> Unit = {},
+    onExportBackupJson: () -> Unit = {},
+    onExportBackupCsv: () -> Unit = {},
+    onImportBackupJson: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = CinemaTheme.colors
@@ -311,6 +319,44 @@ fun CinemaSideDrawerContent(
                 onClick = {
                     onClose()
                     onOpenUpdateSheet()
+                }
+            )
+        }
+
+        // Group 3: Privacy & Portable Backups (#87 / #11)
+        TelegramGroupedSection(title = "Приватность и бэкап") {
+            TelegramSettingsRow(
+                icon = Icons.Rounded.VisibilityOff,
+                title = "Режим инкогнито",
+                trailingText = if (uiState.isIncognitoMode) "Вкл" else "Выкл",
+                highlighted = uiState.isIncognitoMode,
+                onClick = { onToggleIncognitoMode() },
+                showDivider = true
+            )
+            TelegramSettingsRow(
+                icon = Icons.Rounded.Download,
+                title = "Экспорт бэкапа (JSON)",
+                onClick = {
+                    onClose()
+                    onExportBackupJson()
+                },
+                showDivider = true
+            )
+            TelegramSettingsRow(
+                icon = Icons.Rounded.TableChart,
+                title = "Экспорт таблицы (CSV)",
+                onClick = {
+                    onClose()
+                    onExportBackupCsv()
+                },
+                showDivider = true
+            )
+            TelegramSettingsRow(
+                icon = Icons.Rounded.UploadFile,
+                title = "Импорт бэкапа (JSON)",
+                onClick = {
+                    onClose()
+                    onImportBackupJson()
                 }
             )
         }

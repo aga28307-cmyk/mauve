@@ -11,6 +11,7 @@ import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
+import android.webkit.WebStorage
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -75,7 +76,9 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Speed
@@ -151,6 +154,7 @@ fun PlayerScreen(
     isInWishlist: Boolean,
     isExpandedScreen: Boolean,
     isFullscreen: Boolean,
+    isIncognitoMode: Boolean = false,
     activeMirror: PlayerMirror,
     playerSettings: PlayerSettingsState,
     savedProgress: PlaybackProgress?,
@@ -253,16 +257,31 @@ fun PlayerScreen(
     }
 
     val colors = CinemaTheme.colors
+    val hostView = LocalView.current
+    val hostActivity = remember(hostView) { hostView.context.findMainActivity() }
+    val isInPipMode by (hostActivity?.isInPipMode?.collectAsStateWithLifecycle()
+        ?: remember { mutableStateOf(false) })
+
+    // Clear WebView cookies & storage when closing player after Incognito playback (#87)
+    DisposableEffect(isIncognitoMode) {
+        onDispose {
+            if (isIncognitoMode) {
+                runCatching {
+                    CookieManager.getInstance().removeAllCookies(null)
+                    CookieManager.getInstance().flush()
+                    WebStorage.getInstance().deleteAllData()
+                }
+            }
+        }
+    }
 
     // True immersive fullscreen: landscape + hide status & navigation bars via MainActivity
     if (!LocalInspectionMode.current) {
-        val view = LocalView.current
-        DisposableEffect(isFullscreen, view) {
-            val activity = view.context.findMainActivity()
-            activity?.setImmersiveFullscreen(isFullscreen)
+        DisposableEffect(isFullscreen, hostActivity) {
+            hostActivity?.setImmersiveFullscreen(isFullscreen)
             onDispose {
                 if (isFullscreen) {
-                    activity?.setImmersiveFullscreen(false)
+                    hostActivity?.setImmersiveFullscreen(false)
                 }
             }
         }
@@ -270,7 +289,7 @@ fun PlayerScreen(
         LaunchedEffect(isFullscreen, showSettingsSheet) {
             if (isFullscreen && !showSettingsSheet) {
                 delay(120L)
-                view.context.findMainActivity()?.reapplyFullscreenIfNeeded()
+                hostActivity?.reapplyFullscreenIfNeeded()
             }
         }
     }
@@ -337,9 +356,9 @@ fun PlayerScreen(
             .fillMaxSize()
             .background(colors.canvas)
     ) {
-        // Native Cinema Player Header (collapses cleanly in fullscreen mode)
+        // Native Cinema Player Header (collapses cleanly in fullscreen or PiP mode)
         AnimatedVisibility(
-            visible = !isFullscreen,
+            visible = !isFullscreen && !isInPipMode,
             enter = expandVertically() + fadeIn(),
             exit = shrinkVertically() + fadeOut()
         ) {
@@ -355,8 +374,8 @@ fun PlayerScreen(
             )
         }
 
-        if (isFullscreen) {
-            // Full-viewport Theater Player
+        if (isFullscreen || isInPipMode) {
+            // Full-viewport Theater / System PiP Player
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -365,8 +384,8 @@ fun PlayerScreen(
             ) {
                 livePlayerContent(livePlayerParams)
 
-                // Discreet collapsible floating handle in top-right corner that auto-hides while watching
-                Row(
+                // Discreet collapsible floating handle in top-right corner (hidden completely during system PiP #3)
+                if (!isInPipMode) Row(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .displayCutoutPadding()
@@ -406,6 +425,34 @@ fun PlayerScreen(
                                     )
                                     Text(
                                         text = "${playerSettings.quality.shortLabel} · ${playerSettings.speed.label}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.textPrimary
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                onClick = {
+                                    fullscreenControlsExpanded = false
+                                    hostActivity?.enterPlayerPictureInPicture()
+                                },
+                                shape = CircleShape,
+                                color = colors.glassStrongFill,
+                                border = BorderStroke(1.dp, colors.glassBorderBrush)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PictureInPictureAlt,
+                                        contentDescription = "Картинка в картинке",
+                                        tint = colors.accent,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = "PiP",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = colors.textPrimary
                                     )

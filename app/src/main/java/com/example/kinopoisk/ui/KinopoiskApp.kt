@@ -1,6 +1,9 @@
 package com.example.kinopoisk.ui
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.expandHorizontally
@@ -57,6 +60,7 @@ import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -107,6 +111,9 @@ import com.example.kinopoisk.ui.screens.AccountAuthBottomSheet
 import com.example.kinopoisk.ui.screens.AiMovieAdvisorBottomSheet
 import com.example.kinopoisk.ui.screens.AiMovieAdvisorContent
 import com.example.kinopoisk.ui.screens.AppSettingsBottomSheet
+import com.example.kinopoisk.IncomingMediaAction
+import com.example.kinopoisk.IncomingMediaIntentBus
+import com.example.kinopoisk.findMainActivity
 import com.example.kinopoisk.ui.screens.AppUpdateBanner
 import com.example.kinopoisk.ui.screens.AppUpdateBottomSheet
 import com.example.kinopoisk.ui.screens.AppUpdatePromptDialog
@@ -180,6 +187,75 @@ fun KinopoiskApp(
         val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
         var isTabletSidebarExpanded by remember { mutableStateOf(false) }
         val scope = rememberCoroutineScope()
+        val appContext = LocalContext.current
+        val mainActivity = remember(appContext) { appContext.findMainActivity() }
+
+        // SAF Launchers for Portable JSON/CSV Backup & Restore (#11)
+        val exportJsonLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.CreateDocument("application/json")
+        ) { uri ->
+            if (uri != null) {
+                runCatching {
+                    val json = viewModel.exportLibraryBackupJson()
+                    appContext.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(json.toByteArray(Charsets.UTF_8))
+                    }
+                    Toast.makeText(appContext, "Бэкап Mauve (JSON) сохранён", Toast.LENGTH_SHORT).show()
+                }.onFailure {
+                    Toast.makeText(appContext, "Не удалось сохранить JSON", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        val exportCsvLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.CreateDocument("text/csv")
+        ) { uri ->
+            if (uri != null) {
+                runCatching {
+                    val csv = viewModel.exportLibraryCsv()
+                    appContext.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(csv.toByteArray(Charsets.UTF_8))
+                    }
+                    Toast.makeText(appContext, "Таблица Mauve (CSV) сохранена", Toast.LENGTH_SHORT).show()
+                }.onFailure {
+                    Toast.makeText(appContext, "Не удалось сохранить CSV", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        val importJsonLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.OpenDocument()
+        ) { uri ->
+            if (uri != null) {
+                runCatching {
+                    val raw = appContext.contentResolver.openInputStream(uri)?.use {
+                        it.bufferedReader(Charsets.UTF_8).readText()
+                    }.orEmpty()
+                    if (raw.isNotBlank()) viewModel.importLibraryBackupJson(raw)
+                }.onFailure {
+                    Toast.makeText(appContext, "Не удалось прочитать файл бэкапа", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+
+        // Apply FLAG_SECURE when Incognito Mode is active (#87 / #88)
+        LaunchedEffect(uiState.isIncognitoMode, mainActivity) {
+            mainActivity?.setScreenPrivacyFlag(uiState.isIncognitoMode)
+        }
+
+        // Show Toast feedback when backup import finishes
+        LaunchedEffect(uiState.backupStatusMessage) {
+            val msg = uiState.backupStatusMessage ?: return@LaunchedEffect
+            Toast.makeText(appContext, msg, Toast.LENGTH_LONG).show()
+            viewModel.clearBackupStatusMessage()
+        }
+
+        // Update dynamic launcher App Shortcuts ("Продолжить: <Название>", #4)
+        LaunchedEffect(uiState.unfinishedMovies, uiState.recentlyWatched, mainActivity) {
+            val shortcutItems = (uiState.unfinishedMovies.map { it.first } + uiState.recentlyWatched)
+                .distinctBy { it.kpId }
+                .take(3)
+                .map { it.kpId to it.title }
+            mainActivity?.updateContinueWatchingShortcuts(shortcutItems)
+        }
 
         fun openDrawer() {
             if (isExpandedScreen) {
@@ -251,6 +327,25 @@ fun KinopoiskApp(
             viewModel.minimizePlayer()
             if (backStack.lastOrNull() is PlayerDestination) {
                 backStack.removeLastOrNull()
+            }
+        }
+
+        // Handle incoming mauve:// Deep Links and Android Share Sheet links (#2 / #4)
+        val pendingIncomingAction by IncomingMediaIntentBus.pending.collectAsStateWithLifecycle()
+        LaunchedEffect(pendingIncomingAction) {
+            val action = pendingIncomingAction ?: return@LaunchedEffect
+            IncomingMediaIntentBus.consume()
+            when (action) {
+                is IncomingMediaAction.WatchKpId -> {
+                    openMovieInPlayer(viewModel.resolveMovieById(action.kpId), resumeImmediately = true)
+                }
+                is IncomingMediaAction.OpenDetailKpId -> {
+                    openMovieDetail(viewModel.resolveMovieById(action.kpId))
+                }
+                is IncomingMediaAction.SearchQuery -> {
+                    navigateToTopLevel(CatalogDestination)
+                    viewModel.onCatalogSearchQueryChanged(action.query)
+                }
             }
         }
 
@@ -471,6 +566,7 @@ fun KinopoiskApp(
                                         isInWishlist = isInWishlist,
                                         isExpandedScreen = isExpandedScreen,
                                         isFullscreen = uiState.isPlayerFullscreen,
+                                        isIncognitoMode = uiState.isIncognitoMode,
                                         activeMirror = uiState.activePlayerMirror,
                                         playerSettings = uiState.playerSettings,
                                         savedProgress = savedProgress,
@@ -547,7 +643,11 @@ fun KinopoiskApp(
                             },
                             onPlayRandomMovie = {
                                 viewModel.pickRandomUnwatchedMovie()?.let { openMovieInPlayer(it) }
-                            }
+                            },
+                            onToggleIncognitoMode = viewModel::toggleIncognitoMode,
+                            onExportBackupJson = { exportJsonLauncher.launch("mauve-backup.json") },
+                            onExportBackupCsv = { exportCsvLauncher.launch("mauve-library.csv") },
+                            onImportBackupJson = { importJsonLauncher.launch(arrayOf("application/json", "text/*")) }
                         )
                         BackHandler(enabled = drawerState.isOpen) {
                             closeDrawer()

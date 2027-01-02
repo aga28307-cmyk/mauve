@@ -763,6 +763,16 @@ namespace MauveDesktop
                     string url = msg.Substring("openExternal:".Length).Trim();
                     OpenExternalUrl(url);
                 }
+                else if (msg.StartsWith("alwaysOnTop:", StringComparison.Ordinal))
+                {
+                    string mode = msg.Substring("alwaysOnTop:".Length).Trim().ToLowerInvariant();
+                    BeginInvoke((Action)(() =>
+                    {
+                        if (mode == "on" || mode == "true") TopMost = true;
+                        else if (mode == "off" || mode == "false") TopMost = false;
+                        else TopMost = !TopMost;
+                    }));
+                }
             }
             catch
             {

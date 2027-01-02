@@ -1,22 +1,22 @@
 {
   "publishedAt": "2027-01-02",
-  "releaseNotes": "Умный поиск (QWERTY↔ЙЦУКЕН, опечатки, inline-фильтры), кликабельная фильмография актёров, Киновечер-рулетка, локальные «Итоги года» (Mauve Wrapped), Touch Lock и Таймер сна в плеере, командная палитра Ctrl+K на ПК, адаптивная сетка и память озвучки на сериал для iPad (iOS 9).",
+  "releaseNotes": "Android: системный Picture-in-Picture (авто-PiP при сворачивании плеера), deep links mauve://, приём ссылок через Share Sheet, динамические ярлыки «Продолжить», сквозной режим Инкогнито (с FLAG_SECURE и очисткой кук) и портативный бэкап библиотеки JSON/CSV. Windows PC: режим «Поверх всех окон» (Always-on-Top PiP), запуск потока во внешнем MPV / VLC, Инкогнито и JSON/CSV-бэкап. iPad (iOS 9): ночной таймер сна с плавным 15-секундным затуханием звука и немодальный баннер автоперехода на следующую серию.",
   "mandatory": false,
   "android": {
-    "versionName": "1.6.0",
-    "versionCode": 21,
-    "downloadUrl": "https://github.com/aga28307-cmyk/mauve/releases/download/v1.6.0/mauve-1.6.0-release.apk",
-    "fileSizeBytes": 8418170,
-    "sha256": "a3ddd6d01d0d504a43618da717cf4f45b6543b512cad81311440ca486d4b2b86",
-    "releaseNotes": "Умный поиск с автоисправлением раскладки (bynthcntkkfh → интерстеллар), нечётким поиском по опечаткам, поиском по актёрам и inline-фильтрами (год:2010-2024, рейтинг:8.5+, жанр:, тип:). Кликабельные аватары актёров с фильмографией, Киновечер-рулетка в желаниях, локальные «Итоги года» (Mauve Wrapped), а также блокировка экрана от случайных касаний (Touch Lock) и таймер сна в плеере.",
+    "versionName": "1.7.0",
+    "versionCode": 22,
+    "downloadUrl": "https://github.com/aga28307-cmyk/mauve/releases/download/v1.7.0/mauve-1.7.0-release.apk",
+    "fileSizeBytes": 8451110,
+    "sha256": "5194135b4ad2c6b07a576ce97fe7570e0cdbec3716211d7e674c473b6f4f25ab",
+    "releaseNotes": "Системный Picture-in-Picture (автопереход в мини-окно при сворачивании и кнопка PiP в плеере), поддержка ссылок mauve:// и Android Share Sheet («Поделиться в Mauve»), динамические App Shortcuts «Продолжить» на иконке приложения, сквозной режим Инкогнито (без истории/таймкодов + FLAG_SECURE + очистка кук плеера) и портативный экспорт/импорт медиатеки в JSON и CSV.",
     "mandatory": false
   },
   "windows": {
-    "versionName": "1.6.0",
-    "downloadUrl": "https://github.com/aga28307-cmyk/mauve/releases/download/v1.6.0/Mauve-Setup-1.6.0.exe",
-    "fileSizeBytes": 30074030,
-    "sha256": "66b2c4292b52e0fed09e2bfce2d8e86a786898f1d1e88d74ce49a6d3414e9ae6",
-    "releaseNotes": "Глобальная командная палитра Ctrl+K (и /) с префиксами >, @, ? и быстрыми клавишами Alt+1..4 / Esc, умный поиск с автоисправлением раскладки и inline-фильтрами, Киновечер-рулетка в вишлисте и «Итоги года» (Mauve Wrapped).",
+    "versionName": "1.7.0",
+    "downloadUrl": "https://github.com/aga28307-cmyk/mauve/releases/download/v1.7.0/Mauve-Setup-1.7.0.exe",
+    "fileSizeBytes": 30076786,
+    "sha256": "d8754df7adca42f388b6f112785c0ebd1c6966d23d341c473b1a6a0c79bb0bef",
+    "releaseNotes": "Режим окна «Поверх всех окон» (Always-on-Top PiP) через нативный мост MauveHost, безопасный запуск видеопотока во внешнем MPV / VLC плеере (/api/player/external), режим Инкогнито и кросс-платформенный JSON/CSV экспорт и импорт медиатеки (совместим с Android).",
     "mandatory": false
   }
 }

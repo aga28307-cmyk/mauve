@@ -16,6 +16,7 @@ import com.example.kinopoisk.data.CatalogFilter
 import com.example.kinopoisk.data.CatalogMovie
 import com.example.kinopoisk.data.CatalogRepository
 import com.example.kinopoisk.data.DetectedPlayerTrack
+import com.example.kinopoisk.data.LibraryBackupCodec
 import com.example.kinopoisk.data.PlaybackProgress
 import com.example.kinopoisk.data.PlaybackSpeed
 import com.example.kinopoisk.data.PlayerMirror
@@ -1314,14 +1315,121 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
                 prompt = promptToUse,
                 model = state.selectedAiModel,
                 geminiApiKey = state.geminiApiKey,
-                watchedMovies = state.watchedItems.map { it.movie },
-                likedMovies = (state.likedMovies + state.favoriteMovies).distinctBy { it.kpId }
+                watchedMovies = if (state.isIncognitoMode) emptyList() else state.watchedItems.map { it.movie },
+                likedMovies = if (state.isIncognitoMode) emptyList() else (state.likedMovies + state.favoriteMovies).distinctBy { it.kpId }
             )
             _uiState.update {
                 it.copy(
                     isAiThinking = false,
                     aiResult = result
                 )
+            }
+        }
+    }
+
+    // ========================
+    // Incognito Mode (#87) & Portable JSON/CSV Backup (#11)
+    // ========================
+
+    fun toggleIncognitoMode() {
+        _uiState.update { it.copy(isIncognitoMode = !it.isIncognitoMode) }
+    }
+
+    fun clearBackupStatusMessage() {
+        _uiState.update { it.copy(backupStatusMessage = null) }
+    }
+
+    fun exportLibraryBackupJson(): String {
+        val st = _uiState.value
+        return LibraryBackupCodec.encodeJson(
+            favorites = st.favoriteMovies,
+            liked = st.likedMovies,
+            watched = st.watchedItems,
+            userRatings = st.userRatings,
+            wishlist = st.wishlistItems,
+            progressMap = st.playbackProgressMap
+        )
+    }
+
+    fun exportLibraryCsv(): String {
+        val st = _uiState.value
+        return LibraryBackupCodec.encodeCsv(
+            favorites = st.favoriteMovies,
+            liked = st.likedMovies,
+            watched = st.watchedItems,
+            userRatings = st.userRatings,
+            wishlist = st.wishlistItems
+        )
+    }
+
+    fun importLibraryBackupJson(rawJson: String) {
+        viewModelScope.launch {
+            val parsed = withContext(Dispatchers.Default) {
+                LibraryBackupCodec.decodeJson(rawJson)
+            }
+            parsed.onFailure { err ->
+                _uiState.update {
+                    it.copy(backupStatusMessage = "Ошибка импорта: ${err.message ?: "неверный формат JSON"}")
+                }
+            }.onSuccess { backup ->
+                val cur = _uiState.value
+                val favIds = cur.favoriteMovies.mapTo(HashSet()) { it.kpId }
+                val likedIds = cur.likedMovies.mapTo(HashSet()) { it.kpId }
+                val watchedIds = cur.watchedItems.mapTo(HashSet()) { it.movie.kpId }
+
+                var mergedCount = 0
+                backup.favorites.forEach { m ->
+                    if (m.kpId !in favIds) {
+                        syncRepository.toggleFavorite(m)
+                        mergedCount++
+                    }
+                }
+                backup.liked.forEach { m ->
+                    if (m.kpId !in likedIds) {
+                        syncRepository.toggleLiked(m)
+                        mergedCount++
+                    }
+                }
+                val dateLabel = watchedDateFormatter.format(LocalDate.now())
+                backup.watched.forEach { m ->
+                    if (m.kpId !in watchedIds) {
+                        syncRepository.markWatched(m, watchedAtLabel = dateLabel)
+                        mergedCount++
+                    }
+                }
+                backup.userRatings.forEach { (kpId, score) ->
+                    val movie = backup.watched.firstOrNull { it.kpId == kpId }
+                        ?: backup.favorites.firstOrNull { it.kpId == kpId }
+                        ?: backup.liked.firstOrNull { it.kpId == kpId }
+                        ?: resolveMovieById(kpId)
+                    syncRepository.setUserRating(movie, score)
+                    mergedCount++
+                }
+                backup.progressMap.forEach { (kpId, p) ->
+                    val existing = cur.playbackProgressMap[kpId]
+                    if (existing == null || p.positionSeconds > existing.positionSeconds) {
+                        syncRepository.savePlaybackProgress(
+                            kpId = kpId,
+                            positionSeconds = p.positionSeconds,
+                            durationSeconds = p.durationSeconds
+                        )
+                        mergedCount++
+                    }
+                }
+                if (backup.wishlistTitles.isNotEmpty()) {
+                    val existingTitles = cur.wishlistItems.mapTo(HashSet()) { it.rawTitle.lowercase() }
+                    val newTitles = backup.wishlistTitles
+                        .map { it.first }
+                        .filter { it.lowercase() !in existingTitles }
+                    if (newTitles.isNotEmpty()) {
+                        importWishlistFromRawText(newTitles.joinToString("\n"))
+                        mergedCount += newTitles.size
+                    }
+                }
+                triggerManualSync()
+                _uiState.update {
+                    it.copy(backupStatusMessage = "Импорт завершён · обновлено записей: $mergedCount")
+                }
             }
         }
     }
@@ -1409,17 +1517,21 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
     fun playMovie(movie: CatalogMovie, resumeImmediately: Boolean = false) {
         val state = _uiState.value
         val isSameActive = state.activePlayerMovie?.kpId == movie.kpId
-        if (!isSameActive) {
+        if (!isSameActive && !state.isIncognitoMode) {
             flushActivePlaybackProgress(state.activePlayerMovie, forceCloudPush = true)
         }
-        val updatedRecent = buildList {
-            add(movie)
-            addAll(state.recentlyWatched.filterNot { it.kpId == movie.kpId })
-        }.take(12)
+        val updatedRecent = if (state.isIncognitoMode) {
+            state.recentlyWatched
+        } else {
+            buildList {
+                add(movie)
+                addAll(state.recentlyWatched.filterNot { it.kpId == movie.kpId })
+            }.take(12)
+        }
 
-        val savedProgress = state.playbackProgressMap[movie.kpId]
-        val shouldPromptResume = !isSameActive && !resumeImmediately && (savedProgress?.canResume == true)
-        val immediateSeek = if (resumeImmediately && savedProgress?.canResume == true) {
+        val savedProgress = if (state.isIncognitoMode) null else state.playbackProgressMap[movie.kpId]
+        val shouldPromptResume = !state.isIncognitoMode && !isSameActive && !resumeImmediately && (savedProgress?.canResume == true)
+        val immediateSeek = if (!state.isIncognitoMode && resumeImmediately && savedProgress?.canResume == true) {
             savedProgress.positionSeconds
         } else {
             null
@@ -1443,8 +1555,10 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             )
         }
-        viewModelScope.launch {
-            syncRepository.recordMovieOpened(movie)
+        if (!state.isIncognitoMode) {
+            viewModelScope.launch {
+                syncRepository.recordMovieOpened(movie)
+            }
         }
     }
 
@@ -1492,6 +1606,7 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
     fun recordPlaybackProgress(kpId: String, positionSeconds: Long, durationSeconds: Long) {
         if (positionSeconds < 5L) return
         val snapshot = _uiState.value
+        if (snapshot.isIncognitoMode) return
         // Do not overwrite saved resume position while prompt is open or pending seek hasn't settled
         if (snapshot.pendingResumeMovieId == kpId) return
         if (snapshot.pendingSeekSeconds != null && snapshot.activePlayerMovie?.kpId == kpId) return

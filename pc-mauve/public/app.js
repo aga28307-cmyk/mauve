@@ -217,6 +217,8 @@
   let diskSaveTimer = null;
 
   let state = loadState();
+  let isIncognitoMode = false;
+  let isAlwaysOnTop = false;
   let onlineResults = [];
   let isSearchingOnline = false;
   let searchTimer = null;
@@ -238,7 +240,7 @@
 
   // In-App Updater state (backed by /api/update/* on local desktop server)
   let updateState = {
-    currentVersion: "1.6.0",
+    currentVersion: "1.7.0",
     status: "IDLE",
     release: null,
     downloadProgress: 0,
@@ -1649,9 +1651,11 @@
     state.activePlayerMovie = movie;
     state.miniPlayerVisible = false;
     state.activeTab = "player";
-    state.recent = [movie, ...state.recent.filter((m) => m.kpId !== movie.kpId)].slice(0, 12);
-    markMovieMutated(movie.kpId);
-    saveState();
+    if (!isIncognitoMode) {
+      state.recent = [movie, ...state.recent.filter((m) => m.kpId !== movie.kpId)].slice(0, 12);
+      markMovieMutated(movie.kpId);
+      saveState();
+    }
     render();
     loadStreamsForMovie(movie);
   }
@@ -2982,6 +2986,8 @@
 
           <div class="player-actions">
             <button class="btn-primary" id="playerFullscreenBtn">На весь экран</button>
+            <button class="btn-secondary ${isAlwaysOnTop ? "active" : ""}" id="playerPinTopBtn">${isAlwaysOnTop ? "📌 Поверх окон: Вкл" : "📌 Поверх окон"}</button>
+            ${activeStream?.directUrl ? `<button class="btn-secondary" id="playerExternalBtn">🎬 MPV / VLC</button>` : ""}
             <button class="btn-secondary ${isLiked ? "active" : ""}" id="playerLikeBtn">${isLiked ? "♥ Нравится" : "♡ Лайк"}</button>
             <button class="btn-secondary ${isWatched ? "active" : ""}" id="playerWatchedBtn">${isWatched ? "✓ Просмотрено" : "Отметить просмотр"}</button>
             <button class="btn-secondary ${isInWl ? "active" : ""}" id="playerWishlistBtn">${isInWl ? "В желаниях" : "В желания"}</button>
@@ -4290,6 +4296,30 @@
     main.querySelector("#playerWishlistBtn")?.addEventListener("click", () => toggleMovieInWishlist(state.activePlayerMovie));
     main.querySelector("#playerFavBtn")?.addEventListener("click", () => toggleInList("favorites", state.activePlayerMovie));
     main.querySelector("#playerReloadBtn")?.addEventListener("click", () => loadStreamsForMovie(state.activePlayerMovie, true));
+    main.querySelector("#playerPinTopBtn")?.addEventListener("click", () => {
+      isAlwaysOnTop = !isAlwaysOnTop;
+      try {
+        window.chrome?.webview?.postMessage(`alwaysOnTop:${isAlwaysOnTop ? "on" : "off"}`);
+      } catch { /* browser mode */ }
+      render();
+    });
+    main.querySelector("#playerExternalBtn")?.addEventListener("click", async () => {
+      const active = playerStreams.find((s) => s.id === activeStreamId) || playerStreams[0];
+      if (!active?.directUrl) return;
+      try {
+        const r = await fetch("/api/player/external", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url: active.directUrl, title: state.activePlayerMovie?.title || "Mauve" })
+        });
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) {
+          alert(data.error || "Не удалось запустить внешний плеер");
+        }
+      } catch {
+        alert("Не удалось связаться с локальным сервером Mauve");
+      }
+    });
   }
 
   function bindModalEvents() {
@@ -4802,6 +4832,161 @@
   document.addEventListener("visibilitychange", syncWinterSnowLoop);
   initBatteryPerfWatcher();
 
+  function triggerDownloadFile(filename, content, mimeType) {
+    const blob = new Blob([content], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function exportLibraryJsonFile() {
+    const payload = {
+      app: "Mauve",
+      schemaVersion: 1,
+      exportedAtEpochMs: Date.now(),
+      favorites: state.favorites || [],
+      liked: state.liked || [],
+      watched: state.watched || [],
+      userRatings: state.userRatings || {},
+      wishlist: (state.wishlist || []).map((w) => ({
+        rawTitle: w.rawTitle,
+        completed: Boolean(w.completed),
+        kpId: w.movie?.kpId || ""
+      })),
+      progressMap: state.progressMap || {}
+    };
+    triggerDownloadFile("mauve-backup.json", JSON.stringify(payload, null, 2), "application/json;charset=utf-8");
+  }
+
+  function exportLibraryCsvFile() {
+    const cell = (v) => {
+      const s = String(v ?? "").replace(/\r?\n/g, " ");
+      return /[",;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const favIds = new Set((state.favorites || []).map((m) => m.kpId));
+    const likedIds = new Set((state.liked || []).map((m) => m.kpId));
+    const watchedIds = new Set((state.watched || []).map((m) => m.kpId));
+    const combined = new Map();
+    [...(state.watched || []), ...(state.favorites || []), ...(state.liked || [])].forEach((m) => {
+      if (m && m.kpId && !combined.has(m.kpId)) combined.set(m.kpId, m);
+    });
+    const rows = ["\uFEFFКатегория,kpId,Название,Оригинал,Год,Тип,Рейтинг КП,Личная оценка,Жанры,Статус"];
+    for (const m of combined.values()) {
+      const st = [
+        watchedIds.has(m.kpId) ? "Просмотрено" : "",
+        favIds.has(m.kpId) ? "Избранное" : "",
+        likedIds.has(m.kpId) ? "Нравится" : ""
+      ].filter(Boolean).join(" · ");
+      rows.push([
+        "Библиотека", m.kpId, m.title, m.originalTitle || "", m.year || "",
+        m.mediaType === "SERIES" ? "Сериал" : "Фильм",
+        m.ratingKp ? Number(m.ratingKp).toFixed(1) : "",
+        state.userRatings?.[m.kpId] || "",
+        (m.genres || []).join("; "), st
+      ].map(cell).join(","));
+    }
+    for (const w of state.wishlist || []) {
+      const m = w.movie;
+      rows.push([
+        "Список желаний", m?.kpId || "", m?.title || w.rawTitle, m?.originalTitle || "", m?.year || "",
+        m?.mediaType === "SERIES" ? "Сериал" : "Фильм",
+        m?.ratingKp ? Number(m.ratingKp).toFixed(1) : "",
+        (m && state.userRatings?.[m.kpId]) || "",
+        (m?.genres || []).join("; "),
+        w.completed ? "Выполнено" : "В планах"
+      ].map(cell).join(","));
+    }
+    triggerDownloadFile("mauve-library.csv", rows.join("\r\n"), "text/csv;charset=utf-8");
+  }
+
+  function importLibraryJsonText(rawText) {
+    try {
+      const parsed = JSON.parse(rawText);
+      let added = 0;
+      const mergeList = (key, incoming) => {
+        if (!Array.isArray(incoming)) return;
+        const existingIds = new Set((state[key] || []).map((m) => m.kpId));
+        for (const m of incoming) {
+          if (m && m.kpId && m.title && !existingIds.has(String(m.kpId))) {
+            state[key].unshift({ ...m, kpId: String(m.kpId) });
+            existingIds.add(String(m.kpId));
+            markMovieMutated(String(m.kpId));
+            added++;
+          }
+        }
+      };
+      mergeList("favorites", parsed.favorites);
+      mergeList("liked", parsed.liked);
+      mergeList("watched", parsed.watched);
+      if (parsed.userRatings && typeof parsed.userRatings === "object") {
+        for (const [kpId, score] of Object.entries(parsed.userRatings)) {
+          const n = Number(score);
+          if (kpId && n >= 1 && n <= 10) {
+            state.userRatings[kpId] = n;
+            markMovieMutated(kpId);
+            added++;
+          }
+        }
+      }
+      if (parsed.progressMap && typeof parsed.progressMap === "object") {
+        for (const [kpId, p] of Object.entries(parsed.progressMap)) {
+          const cur = state.progressMap[kpId];
+          if (p && Number(p.positionSeconds) > Number(cur?.positionSeconds || 0)) {
+            state.progressMap[kpId] = p;
+            added++;
+          }
+        }
+      }
+      if (Array.isArray(parsed.wishlist)) {
+        const existingTitles = new Set((state.wishlist || []).map((w) => w.rawTitle.toLowerCase()));
+        const newTitles = parsed.wishlist
+          .map((w) => String(w?.rawTitle || "").trim())
+          .filter((t) => t && !existingTitles.has(t.toLowerCase()));
+        if (newTitles.length) {
+          importRawText(newTitles.join("\n"));
+          added += newTitles.length;
+        }
+      }
+      saveState();
+      render();
+      alert(`Импорт завершён · добавлено/обновлено записей: ${added}`);
+    } catch {
+      alert("Не удалось прочитать файл резервной копии JSON.");
+    }
+  }
+
+  function updateIncognitoSidebarUi() {
+    const sub = document.getElementById("sidebarIncognitoSub");
+    const badge = document.getElementById("sidebarIncognitoBadge");
+    const btn = document.getElementById("btnToggleIncognito");
+    if (sub) sub.textContent = isIncognitoMode ? "Вкл · просмотры не пишутся" : "Выкл · история сохраняется";
+    if (badge) badge.textContent = isIncognitoMode ? "Вкл" : "Выкл";
+    if (btn) btn.classList.toggle("active", isIncognitoMode);
+  }
+
+  document.getElementById("btnToggleIncognito")?.addEventListener("click", () => {
+    isIncognitoMode = !isIncognitoMode;
+    updateIncognitoSidebarUi();
+  });
+  document.getElementById("btnExportJson")?.addEventListener("click", exportLibraryJsonFile);
+  document.getElementById("btnExportCsv")?.addEventListener("click", exportLibraryCsvFile);
+  document.getElementById("btnImportJson")?.addEventListener("click", () => {
+    document.getElementById("importJsonFileInput")?.click();
+  });
+  document.getElementById("importJsonFileInput")?.addEventListener("change", (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => importLibraryJsonText(String(reader.result || ""));
+    reader.readAsText(file, "utf-8");
+    e.target.value = "";
+  });
+
   const versionEl = document.getElementById("sidebarVersion");
   fetch("/api/version")
     .then((r) => (r.ok ? r.json() : null))
@@ -4813,7 +4998,7 @@
       }
     })
     .catch(() => {
-      if (versionEl) versionEl.textContent = "Mauve v1.6.0";
+      if (versionEl) versionEl.textContent = "Mauve v1.7.0";
     });
 
   render();

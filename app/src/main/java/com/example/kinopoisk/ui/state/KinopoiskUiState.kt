@@ -42,12 +42,14 @@ data class KinopoiskUiState(
     // In-App Update System State
     val appUpdate: AppUpdateState = AppUpdateState(),
 
-    // Appearance & Adaptive Performance Profile (#37 / #91)
+    // Appearance & Adaptive Performance Profile (#37 / #91) + Incognito Privacy (#87)
     val themePreset: AppThemePreset = AppThemePreset.MAUVE,
     val accentColor: AppAccentColor = AppAccentColor.MAUVE,
     val backgroundTint: AppBackgroundTint = AppBackgroundTint.THEME_DEFAULT,
     val performanceProfile: PerformanceProfile = PerformanceProfile.AUTO,
     val isWinterModeEnabled: Boolean = true,
+    val isIncognitoMode: Boolean = false,
+    val backupStatusMessage: String? = null,
     val isAppearanceSheetOpen: Boolean = false,
     val isAppSettingsSheetOpen: Boolean = false,
 
