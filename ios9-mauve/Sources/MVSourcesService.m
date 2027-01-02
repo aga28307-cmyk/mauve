@@ -1,6 +1,7 @@
 #import "MVSourcesService.h"
 #import "MVNetwork.h"
 #import "MVCollapsParser.h"
+#import "MVTurboParser.h"
 #import "MVLocalProxy.h"
 #import "MVLog.h"
 
@@ -140,6 +141,58 @@ static const NSTimeInterval kMVMirrorCacheTTL = 30.0 * 60.0;
     }
 }
 
+- (void)fetchTurboAtIndex:(NSUInteger)idx
+               turboItems:(NSArray<MVFallbackLink *> *)turboItems
+             collapsItems:(NSArray<MVFallbackLink *> *)collapsItems
+                fallbacks:(NSMutableArray<MVFallbackLink *> *)fallbacks
+                   origin:(NSString *)usedOrigin
+                     kpId:(NSString *)kpId
+               completion:(void (^)(MVSources *, NSError *))completion {
+    if (idx >= turboItems.count) {
+        [self fetchCollapsAtIndex:0 items:collapsItems fallbacks:fallbacks origin:usedOrigin kpId:kpId completion:completion];
+        return;
+    }
+
+    MVFallbackLink *tb = turboItems[idx];
+    NSDictionary *headers = @{
+        @"Accept": @"text/html,*/*",
+        @"Referer": [usedOrigin stringByAppendingString:@"/"]
+    };
+    [[MVNetwork shared] GET:tb.url headers:headers timeout:9.0 completion:^(NSData *data, NSHTTPURLResponse *resp, NSError *error) {
+        if (!error && resp && resp.statusCode < 400 && data.length > 0) {
+            NSString *html = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+            if (!html) html = [[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding];
+            MVSources *parsed = [MVTurboParser parseHTML:html ?: @""];
+            if (parsed) {
+                parsed.kpId = kpId;
+                parsed.providerName = @"Turbo";
+                parsed.fallbacks = [fallbacks copy];
+                [self registerAllAudioMetaForSources:parsed];
+                @synchronized(self.sourcesCache) {
+                    self.sourcesCache[kpId] = @{
+                        @"at": @([[NSDate date] timeIntervalSince1970]),
+                        @"sources": parsed
+                    };
+                }
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    completion(parsed, nil);
+                });
+                return;
+            }
+        } else {
+            MVLog(@"SourcesService: Turbo fetch failed for %@ status=%ld err=%@",
+                  tb.url, (long)(resp ? resp.statusCode : 0), error.localizedDescription ?: @"-");
+        }
+        [self fetchTurboAtIndex:idx + 1
+                     turboItems:turboItems
+                   collapsItems:collapsItems
+                      fallbacks:fallbacks
+                         origin:usedOrigin
+                           kpId:kpId
+                     completion:completion];
+    }];
+}
+
 - (void)fetchCollapsAtIndex:(NSUInteger)idx
                       items:(NSArray<MVFallbackLink *> *)collapsItems
                   fallbacks:(NSMutableArray<MVFallbackLink *> *)fallbacks
@@ -151,7 +204,7 @@ static const NSTimeInterval kMVMirrorCacheTTL = 30.0 * 60.0;
         none.kpId = kpId;
         none.kind = @"none";
         none.fallbacks = [fallbacks copy];
-        MVLog(@"SourcesService: no playable Collaps HLS for kpId=%@", kpId);
+        MVLog(@"SourcesService: no playable native HLS for kpId=%@", kpId);
         dispatch_async(dispatch_get_main_queue(), ^{
             completion(none, nil);
         });
@@ -170,6 +223,7 @@ static const NSTimeInterval kMVMirrorCacheTTL = 30.0 * 60.0;
             MVSources *parsed = [MVCollapsParser parseHTML:html ?: @""];
             if (parsed) {
                 parsed.kpId = kpId;
+                parsed.providerName = @"Collaps";
                 parsed.fallbacks = [fallbacks copy];
                 [self registerAllAudioMetaForSources:parsed];
                 @synchronized(self.sourcesCache) {
@@ -223,6 +277,7 @@ static const NSTimeInterval kMVMirrorCacheTTL = 30.0 * 60.0;
         id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
         NSArray *arr = ([json isKindOfClass:[NSDictionary class]] && [json[@"data"] isKindOfClass:[NSArray class]]) ? json[@"data"] : nil;
 
+        NSMutableArray<MVFallbackLink *> *turboItems = [NSMutableArray array];
         NSMutableArray<MVFallbackLink *> *collapsItems = [NSMutableArray array];
         NSMutableArray<MVFallbackLink *> *fallbacks = [NSMutableArray array];
 
@@ -251,6 +306,9 @@ static const NSTimeInterval kMVMirrorCacheTTL = 30.0 * 60.0;
             if ([type isEqualToString:@"COLLAPS"]) {
                 [collapsItems addObject:link];
             } else {
+                if ([type isEqualToString:@"TURBO"]) {
+                    [turboItems addObject:link];
+                }
                 [fallbacks addObject:link];
             }
         }
@@ -272,14 +330,21 @@ static const NSTimeInterval kMVMirrorCacheTTL = 30.0 * 60.0;
             [fallbacks addObject:webCol];
         }
 
-        if (collapsItems.count == 0 && fallbacks.count == 0) {
+        if (turboItems.count == 0 && collapsItems.count == 0 && fallbacks.count == 0) {
             [self tryKinoboxOrigins:origins index:idx + 1 kpId:kpId lastErr:lastErr completion:completion];
             return;
         }
 
-        MVLog(@"SourcesService: kinobox (%@) kpId=%@ -> collaps=%lu, others=%lu",
-              origin, kpId, (unsigned long)collapsItems.count, (unsigned long)fallbacks.count);
-        [self fetchCollapsAtIndex:0 items:collapsItems fallbacks:fallbacks origin:origin kpId:kpId completion:completion];
+        MVLog(@"SourcesService: kinobox (%@) kpId=%@ -> turbo=%lu, collaps=%lu, web=%lu",
+              origin, kpId, (unsigned long)turboItems.count, (unsigned long)collapsItems.count, (unsigned long)fallbacks.count);
+        // Try clean ad-free Turbo native HLS first; fall back to Collaps if Turbo is unavailable
+        [self fetchTurboAtIndex:0
+                     turboItems:turboItems
+                   collapsItems:collapsItems
+                      fallbacks:fallbacks
+                         origin:origin
+                           kpId:kpId
+                     completion:completion];
     }];
 }
 

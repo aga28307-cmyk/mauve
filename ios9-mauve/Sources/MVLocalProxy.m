@@ -270,11 +270,18 @@ static const NSUInteger kMVLookaheadMaxBytes = 12U * 1024U * 1024U;
     return ok;
 }
 
+- (NSDictionary<NSString *, NSString *> *)upstreamHeadersForURL:(NSString *)urlStr {
+    NSURL *u = [NSURL URLWithString:urlStr ?: @""];
+    NSString *host = [u.host lowercaseString];
+    if ([host rangeOfString:@"obrut.show"].location != NSNotFound ||
+        [host rangeOfString:@"superdupercdn"].location != NSNotFound) {
+        return @{ @"Referer": @"https://obrut.show/" };
+    }
+    return @{ @"Referer": @"https://api.datavex.ws/" };
+}
+
 - (void)handleProxyRequest:(GCDWebServerRequest *)request completion:(GCDWebServerCompletionBlock)completion {
     NSString *path = request.path ?: @"";
-    NSDictionary *upstreamHeaders = @{
-        @"Referer": @"https://api.datavex.ws/"
-    };
 
     // 1. Master playlist: /hls/master/<b64>.m3u8
     if ([path hasPrefix:@"/hls/master/"] && [path hasSuffix:@".m3u8"]) {
@@ -285,6 +292,7 @@ static const NSUInteger kMVLookaheadMaxBytes = 12U * 1024U * 1024U;
             completion([GCDWebServerResponse responseWithStatusCode:400]);
             return;
         }
+        NSDictionary *upstreamHeaders = [self upstreamHeadersForURL:upstreamStr];
 
         NSInteger audioIdx = [request.query[@"a"] integerValue];
         if (audioIdx < 0) audioIdx = 0;
@@ -326,6 +334,7 @@ static const NSUInteger kMVLookaheadMaxBytes = 12U * 1024U * 1024U;
             completion([GCDWebServerResponse responseWithStatusCode:400]);
             return;
         }
+        NSDictionary *upstreamHeaders = [self upstreamHeadersForURL:upstreamStr];
 
         [[MVNetwork shared] GET:upstreamStr headers:upstreamHeaders timeout:15.0 completion:^(NSData *data, NSHTTPURLResponse *resp, NSError *error) {
             if (error || !resp || resp.statusCode >= 400 || data.length == 0) {
@@ -359,6 +368,7 @@ static const NSUInteger kMVLookaheadMaxBytes = 12U * 1024U * 1024U;
             completion([GCDWebServerResponse responseWithStatusCode:400]);
             return;
         }
+        NSDictionary *upstreamHeaders = [self upstreamHeadersForURL:upstreamStr];
 
         NSMutableDictionary<NSString *, NSString *> *segHeaders = [upstreamHeaders mutableCopy];
         NSString *rangeHdr = request.headers[@"Range"] ?: request.headers[@"range"];

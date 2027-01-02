@@ -365,33 +365,64 @@
     NSMutableArray<UIButton *> *buttons = [NSMutableArray array];
     BOOL isMovieReady = (!self.loadingSources && [self.sources.kind isEqualToString:@"movie"] && self.sources.movieRawHls.length > 0);
     BOOL isSeriesReady = (!self.loadingSources && [self.sources.kind isEqualToString:@"series"] && self.sources.seasons.count > 0);
+    BOOL isCleanNative = ([self.sources.providerName isEqualToString:@"Turbo"] && (isMovieReady || isSeriesReady));
     BOOL hasWebFallbacks = (!self.loadingSources && self.sources.fallbacks.count > 0);
 
-    // Primary Web Player (Turbo / Alloha) — avoids Collaps 5-minute liftapp.ink stub!
-    if (hasWebFallbacks) {
-        MVFallbackLink *firstFb = self.sources.fallbacks.firstObject;
-        NSString *webName = firstFb.label.length > 0 ? firstFb.label : (firstFb.type.length > 0 ? firstFb.type : @"Веб-плеер");
-        NSString *webTitle = [NSString stringWithFormat:@"▶ Смотреть (%@)", webName];
-        [buttons addObject:[self makeButtonWithTitle:webTitle primary:YES target:self action:@selector(openWebPlayerTapped)]];
-    }
-
-    if (isMovieReady) {
-        MVProgress *prog = [[MVStore shared] progressForKpId:self.movie.kpId season:0 episode:@"0"];
-        BOOL canResume = (prog && prog.position > 10.0 && !prog.watched);
-        NSString *playTitle = canResume
-            ? [NSString stringWithFormat:@"▶ AVPlayer с %@", [MVStore formatTime:prog.position]]
-            : @"▶ AVPlayer (HLS)";
-        [buttons addObject:[self makeButtonWithTitle:playTitle primary:!hasWebFallbacks target:self action:@selector(playMovieTapped)]];
-        if (canResume) {
-            [buttons addObject:[self makeButtonWithTitle:@"С начала" primary:NO target:self action:@selector(playMovieFromStartTapped)]];
+    // When Turbo clean native HLS is available: primary button is hardware AVPlayer (0% ads, no 5-min cutoff!).
+    // Otherwise (Collaps only or web-only): primary button is ad-blocked Web Player so user avoids Collaps 5-min stub.
+    if (isCleanNative) {
+        if (isMovieReady) {
+            MVProgress *prog = [[MVStore shared] progressForKpId:self.movie.kpId season:0 episode:@"0"];
+            BOOL canResume = (prog && prog.position > 10.0 && !prog.watched);
+            NSString *playTitle = canResume
+                ? [NSString stringWithFormat:@"▶ Продолжить с %@", [MVStore formatTime:prog.position]]
+                : @"▶ Смотреть (без рекламы)";
+            [buttons addObject:[self makeButtonWithTitle:playTitle primary:YES target:self action:@selector(playMovieTapped)]];
+            if (canResume) {
+                [buttons addObject:[self makeButtonWithTitle:@"С начала" primary:NO target:self action:@selector(playMovieFromStartTapped)]];
+            }
+        } else if (isSeriesReady) {
+            MVProgress *latest = [[MVStore shared] latestSeriesProgressForKpId:self.movie.kpId];
+            if (latest && latest.season > 0) {
+                NSString *contTitle = latest.watched
+                    ? [NSString stringWithFormat:@"▶ Продолжить (С%ld)", (long)latest.season]
+                    : [NSString stringWithFormat:@"▶ Продолжить С%ld Е%@ (%@)", (long)latest.season, latest.episode, [MVStore formatTime:latest.position]];
+                [buttons addObject:[self makeButtonWithTitle:contTitle primary:YES target:self action:@selector(continueSeriesTapped)]];
+            } else {
+                MVSeason *firstSeason = [self currentSeasonObject];
+                if (firstSeason && firstSeason.episodes.count > 0) {
+                    [buttons addObject:[self makeButtonWithTitle:@"▶ Смотреть (без рекламы)" primary:YES target:self action:@selector(playFirstEpisodeTapped)]];
+                }
+            }
         }
-    } else if (isSeriesReady) {
-        MVProgress *latest = [[MVStore shared] latestSeriesProgressForKpId:self.movie.kpId];
-        if (latest && latest.season > 0) {
-            NSString *contTitle = latest.watched
-                ? [NSString stringWithFormat:@"▶ Продолжить (С%ld)", (long)latest.season]
-                : [NSString stringWithFormat:@"▶ Продолжить С%ld Е%@ (%@)", (long)latest.season, latest.episode, [MVStore formatTime:latest.position]];
-            [buttons addObject:[self makeButtonWithTitle:contTitle primary:!hasWebFallbacks target:self action:@selector(continueSeriesTapped)]];
+        if (hasWebFallbacks) {
+            [buttons addObject:[self makeButtonWithTitle:@"Веб-плеер" primary:NO target:self action:@selector(openWebPlayerTapped)]];
+        }
+    } else {
+        if (hasWebFallbacks) {
+            MVFallbackLink *firstFb = self.sources.fallbacks.firstObject;
+            NSString *webName = firstFb.label.length > 0 ? firstFb.label : (firstFb.type.length > 0 ? firstFb.type : @"Веб-плеер");
+            NSString *webTitle = [NSString stringWithFormat:@"▶ Смотреть (%@)", webName];
+            [buttons addObject:[self makeButtonWithTitle:webTitle primary:YES target:self action:@selector(openWebPlayerTapped)]];
+        }
+        if (isMovieReady) {
+            MVProgress *prog = [[MVStore shared] progressForKpId:self.movie.kpId season:0 episode:@"0"];
+            BOOL canResume = (prog && prog.position > 10.0 && !prog.watched);
+            NSString *playTitle = canResume
+                ? [NSString stringWithFormat:@"▶ AVPlayer с %@", [MVStore formatTime:prog.position]]
+                : @"▶ AVPlayer (HLS)";
+            [buttons addObject:[self makeButtonWithTitle:playTitle primary:!hasWebFallbacks target:self action:@selector(playMovieTapped)]];
+            if (canResume) {
+                [buttons addObject:[self makeButtonWithTitle:@"С начала" primary:NO target:self action:@selector(playMovieFromStartTapped)]];
+            }
+        } else if (isSeriesReady) {
+            MVProgress *latest = [[MVStore shared] latestSeriesProgressForKpId:self.movie.kpId];
+            if (latest && latest.season > 0) {
+                NSString *contTitle = latest.watched
+                    ? [NSString stringWithFormat:@"▶ Продолжить (С%ld)", (long)latest.season]
+                    : [NSString stringWithFormat:@"▶ Продолжить С%ld Е%@ (%@)", (long)latest.season, latest.episode, [MVStore formatTime:latest.position]];
+                [buttons addObject:[self makeButtonWithTitle:contTitle primary:!hasWebFallbacks target:self action:@selector(continueSeriesTapped)]];
+            }
         }
     }
 
@@ -687,15 +718,26 @@
 }
 
 - (void)playMovieTapped {
-    if (!self.sources || self.sources.movieRawHls.length == 0) return;
+    NSString *hls = [self.sources movieHlsForAudioIndex:self.selectedAudioIndex];
+    if (!self.sources || hls.length == 0) return;
     MVProgress *prog = [[MVStore shared] progressForKpId:self.movie.kpId season:0 episode:@"0"];
     double resume = (prog && prog.position > 10.0 && !prog.watched) ? prog.position : 0.0;
-    [self presentPlayerWithSeason:0 episode:@"0" rawHls:self.sources.movieRawHls resumeSec:resume];
+    [self presentPlayerWithSeason:0 episode:@"0" rawHls:hls resumeSec:resume];
 }
 
 - (void)playMovieFromStartTapped {
-    if (!self.sources || self.sources.movieRawHls.length == 0) return;
-    [self presentPlayerWithSeason:0 episode:@"0" rawHls:self.sources.movieRawHls resumeSec:0.0];
+    NSString *hls = [self.sources movieHlsForAudioIndex:self.selectedAudioIndex];
+    if (!self.sources || hls.length == 0) return;
+    [self presentPlayerWithSeason:0 episode:@"0" rawHls:hls resumeSec:0.0];
+}
+
+- (void)playFirstEpisodeTapped {
+    MVSeason *s = [self currentSeasonObject];
+    if (!s || s.episodes.count == 0) return;
+    MVEpisode *ep = s.episodes[0];
+    MVProgress *prog = [[MVStore shared] progressForKpId:self.movie.kpId season:s.season episode:ep.episode];
+    double resume = (prog && !prog.watched && prog.position > 10.0) ? prog.position : 0.0;
+    [self presentPlayerWithSeason:s.season episode:ep.episode rawHls:[ep hlsForAudioIndex:self.selectedAudioIndex] resumeSec:resume];
 }
 
 - (void)continueSeriesTapped {
@@ -710,16 +752,16 @@
                 if (latest.watched) {
                     if (ei + 1 < s.episodes.count) {
                         MVEpisode *nxt = s.episodes[ei + 1];
-                        [self presentPlayerWithSeason:s.season episode:nxt.episode rawHls:nxt.rawHls resumeSec:0.0];
+                        [self presentPlayerWithSeason:s.season episode:nxt.episode rawHls:[nxt hlsForAudioIndex:self.selectedAudioIndex] resumeSec:0.0];
                         return;
                     } else if (si + 1 < self.sources.seasons.count && self.sources.seasons[si + 1].episodes.count > 0) {
                         MVSeason *ns = self.sources.seasons[si + 1];
                         MVEpisode *nxt = ns.episodes[0];
-                        [self presentPlayerWithSeason:ns.season episode:nxt.episode rawHls:nxt.rawHls resumeSec:0.0];
+                        [self presentPlayerWithSeason:ns.season episode:nxt.episode rawHls:[nxt hlsForAudioIndex:self.selectedAudioIndex] resumeSec:0.0];
                         return;
                     }
                 }
-                [self presentPlayerWithSeason:s.season episode:ep.episode rawHls:ep.rawHls resumeSec:(latest.watched ? 0.0 : latest.position)];
+                [self presentPlayerWithSeason:s.season episode:ep.episode rawHls:[ep hlsForAudioIndex:self.selectedAudioIndex] resumeSec:(latest.watched ? 0.0 : latest.position)];
                 return;
             }
         }
@@ -791,7 +833,7 @@
     MVEpisode *ep = s.episodes[(NSUInteger)indexPath.row];
     MVProgress *prog = [[MVStore shared] progressForKpId:self.movie.kpId season:s.season episode:ep.episode];
     double resume = (prog && !prog.watched && prog.position > 10.0) ? prog.position : 0.0;
-    [self presentPlayerWithSeason:s.season episode:ep.episode rawHls:ep.rawHls resumeSec:resume];
+    [self presentPlayerWithSeason:s.season episode:ep.episode rawHls:[ep hlsForAudioIndex:self.selectedAudioIndex] resumeSec:resume];
 }
 
 - (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)indexPath {

@@ -1,24 +1,141 @@
 #import "MVWebPlayerViewController.h"
 #import <AVFoundation/AVFoundation.h>
+#import "MVTurboParser.h"
 #import "MVLog.h"
 
 // Allows UIWebView on iOS 9 to load HTTPS embed players signed by Let's Encrypt (ISRG Root X1)
-// by handling NSURLAuthenticationMethodServerTrust inside an in-process NSURLProtocol.
+// AND blocks VAST/preroll/midroll/popunder ads at 3 layers:
+//   1. Network request blocker (http + https) returning instant empty <VAST/> or 204
+//   2. HTML embed config sanitizer (strips Turbo vast/preroll/midroll, Alloha ads/rmp-vast, Collaps distribrey)
+//   3. UIWebView navigation blocker + ES5 JS/CSS overlay shield
 static NSString *const kMVWebHandledKey = @"MVWebTrustProtocolHandled";
+static const NSUInteger kMVMaxSanitizeHtmlBytes = 2500U * 1024U;
 
 @interface MVWebTrustURLProtocol : NSURLProtocol <NSURLSessionDataDelegate>
 @property (nonatomic, strong) NSURLSession *trustSession;
 @property (nonatomic, strong) NSURLSessionDataTask *dataTask;
+@property (nonatomic, assign) BOOL bufferingHtml;
+@property (nonatomic, strong) NSURLResponse *bufferedResponse;
+@property (nonatomic, strong) NSMutableData *bufferedData;
++ (BOOL)isAdURL:(NSURL *)url;
 @end
 
 @implementation MVWebTrustURLProtocol
+
++ (BOOL)isAdURL:(NSURL *)url {
+    if (!url) return NO;
+    NSString *host = [url.host lowercaseString] ?: @"";
+    NSString *abs = [url.absoluteString lowercaseString] ?: @"";
+
+    // Block rotating .bid ad networks (e.g. aj2635.bid used by Turbo VAST prerolls/midrolls)
+    if ([host hasSuffix:@".bid"]) return YES;
+
+    static NSArray<NSString *> *sBlockedHosts = nil;
+    static NSArray<NSString *> *sBlockedUrlTokens = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        sBlockedHosts = @[
+            // Live embed ad/VAST/tracker domains observed on Turbo, Alloha, Collaps
+            @"distribrey.com",
+            @"ipchanger.live",
+            @"getsdk.online",
+            @"myangular.life",
+            @"liftapp.ink",
+            @"stiven-king.com",
+            @"aj2635.bid",
+            // Ad networks, VAST/VPAID, analytics, popunders
+            @"doubleclick.net",
+            @"googlesyndication.com",
+            @"googleadservices.com",
+            @"imasdk.googleapis.com",
+            @"2mdn.net",
+            @"mc.yandex.ru",
+            @"an.yandex.ru",
+            @"adfox.ru",
+            @"adriver.ru",
+            @"mgid.com",
+            @"marketgid.com",
+            @"directadvert.ru",
+            @"trafmag.com",
+            @"exoclick.com",
+            @"popads.net",
+            @"propellerads.com",
+            @"clickadu.com",
+            @"hilltopads.net",
+            @"adsterra.com",
+            @"juicyads.com",
+            @"tsyndicate.com",
+            @"trafficjunky.net",
+            @"adspyglass.com",
+            @"adtelligent.com",
+            @"betweendigital.com",
+            @"adnxs.com",
+            @"taboola.com",
+            @"outbrain.com",
+            @"pushwoosh.com",
+            // Betting / casino promos commonly injected in CIS video embeds
+            @"1xbet",
+            @"fonbet",
+            @"melbet",
+            @"mostbet",
+            @"winline",
+            @"parimatch",
+            @"betboom",
+            @"betcity",
+            @"ligastavok",
+            @"marathonbet",
+            @"zenitbet",
+            @"vavada",
+            @"pin-up",
+            @"pinup",
+            @"vulkan",
+            @"azino",
+            @"joycasino",
+            @"dragonmoney"
+        ];
+        sBlockedUrlTokens = @[
+            @"/load-xml",
+            @"rmp-vast",
+            @"vast.xml",
+            @"vpaid",
+            @"vmap",
+            @"preroll",
+            @"midroll",
+            @"postroll",
+            @"roll=pre",
+            @"roll=mid",
+            @"roll=post",
+            @"maximp=",
+            @"popunder",
+            @"clickunder",
+            @"/vast?",
+            @"/vast/",
+            @"adtag",
+            @"yandex.ru/metrika"
+        ];
+    });
+
+    for (NSString *badHost in sBlockedHosts) {
+        if ([host isEqualToString:badHost] ||
+            [host hasSuffix:[@"." stringByAppendingString:badHost]] ||
+            [host rangeOfString:badHost].location != NSNotFound) {
+            return YES;
+        }
+    }
+    for (NSString *tok in sBlockedUrlTokens) {
+        if ([abs rangeOfString:tok].location != NSNotFound) {
+            return YES;
+        }
+    }
+    return NO;
+}
 
 + (BOOL)canInitWithRequest:(NSURLRequest *)request {
     if ([NSURLProtocol propertyForKey:kMVWebHandledKey inRequest:request]) {
         return NO;
     }
     NSString *scheme = [request.URL.scheme lowercaseString];
-    if (![scheme isEqualToString:@"https"]) {
+    if (![scheme isEqualToString:@"https"] && ![scheme isEqualToString:@"http"]) {
         return NO;
     }
     NSString *host = [request.URL.host lowercaseString];
@@ -32,7 +149,94 @@ static NSString *const kMVWebHandledKey = @"MVWebTrustProtocolHandled";
     return request;
 }
 
+- (void)serveBlockedResponseForURL:(NSURL *)url {
+    NSString *abs = [url.absoluteString lowercaseString] ?: @"";
+    NSString *path = [url.path lowercaseString] ?: @"";
+
+    if ([abs rangeOfString:@"xml"].location != NSNotFound ||
+        [abs rangeOfString:@"vast"].location != NSNotFound ||
+        [abs rangeOfString:@"roll="].location != NSNotFound ||
+        [abs rangeOfString:@"maximp="].location != NSNotFound ||
+        [url.host.lowercaseString hasSuffix:@".bid"]) {
+        NSData *emptyVast = [@"<?xml version=\"1.0\" encoding=\"UTF-8\"?><VAST version=\"3.0\"></VAST>" dataUsingEncoding:NSUTF8StringEncoding];
+        NSHTTPURLResponse *resp = [[NSHTTPURLResponse alloc] initWithURL:url
+                                                              statusCode:200
+                                                             HTTPVersion:@"HTTP/1.1"
+                                                            headerFields:@{
+                                                                @"Content-Type": @"text/xml; charset=utf-8",
+                                                                @"Access-Control-Allow-Origin": @"*",
+                                                                @"Content-Length": [NSString stringWithFormat:@"%lu", (unsigned long)emptyVast.length]
+                                                            }];
+        [self.client URLProtocol:self didReceiveResponse:resp cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+        [self.client URLProtocol:self didLoadData:emptyVast];
+        [self.client URLProtocolDidFinishLoading:self];
+        return;
+    }
+
+    if ([path hasSuffix:@".js"] || [abs rangeOfString:@".js?"].location != NSNotFound) {
+        NSData *emptyJs = [@"/* blocked */" dataUsingEncoding:NSUTF8StringEncoding];
+        NSHTTPURLResponse *resp = [[NSHTTPURLResponse alloc] initWithURL:url
+                                                              statusCode:200
+                                                             HTTPVersion:@"HTTP/1.1"
+                                                            headerFields:@{
+                                                                @"Content-Type": @"application/javascript; charset=utf-8",
+                                                                @"Access-Control-Allow-Origin": @"*",
+                                                                @"Content-Length": [NSString stringWithFormat:@"%lu", (unsigned long)emptyJs.length]
+                                                            }];
+        [self.client URLProtocol:self didReceiveResponse:resp cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+        [self.client URLProtocol:self didLoadData:emptyJs];
+        [self.client URLProtocolDidFinishLoading:self];
+        return;
+    }
+
+    NSHTTPURLResponse *resp = [[NSHTTPURLResponse alloc] initWithURL:url
+                                                          statusCode:204
+                                                         HTTPVersion:@"HTTP/1.1"
+                                                        headerFields:@{ @"Access-Control-Allow-Origin": @"*" }];
+    [self.client URLProtocol:self didReceiveResponse:resp cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+    [self.client URLProtocolDidFinishLoading:self];
+}
+
+- (NSString *)sanitizeEmbedHTML:(NSString *)html forURL:(NSURL *)url {
+    if (html.length == 0) return html;
+    NSString *out = html;
+    NSString *host = [url.host lowercaseString] ?: @"";
+
+    // 1. Turbo (obrut.show): disable vast/prerolls/midrolls inside PlayerJS base64 config
+    if ([host rangeOfString:@"obrut.show"].location != NSNotFound ||
+        [out rangeOfString:@"new Player("].location != NSNotFound) {
+        out = [MVTurboParser sanitizeTurboHTML:out];
+    }
+
+    // 2. Alloha: disable ads JSON config & strip rmp-vast.min.js script tag
+    if ([out rangeOfString:@"rmp-vast"].location != NSNotFound ||
+        [out rangeOfString:@"\"ads\":{\"enabled\":true"].location != NSNotFound) {
+        out = [out stringByReplacingOccurrencesOfString:@"\"ads\":{\"enabled\":true"
+                                             withString:@"\"ads\":{\"enabled\":false"];
+        NSRegularExpression *rmpRe = [NSRegularExpression regularExpressionWithPattern:@"<script[^>]*rmp-vast[^>]*>\\s*</script>"
+                                                                               options:NSRegularExpressionCaseInsensitive
+                                                                                 error:nil];
+        out = [rmpRe stringByReplacingMatchesInString:out options:0 range:NSMakeRange(0, out.length) withTemplate:@""];
+    }
+
+    // 3. Collaps: neutralize distribrey.com VAST feeds in embed HTML
+    if ([out rangeOfString:@"distribrey.com"].location != NSNotFound) {
+        NSRegularExpression *disRe = [NSRegularExpression regularExpressionWithPattern:@"https?://[^\"'\\s<>]*distribrey\\.com[^\"'\\s<>]*"
+                                                                               options:NSRegularExpressionCaseInsensitive
+                                                                                 error:nil];
+        out = [disRe stringByReplacingMatchesInString:out options:0 range:NSMakeRange(0, out.length) withTemplate:@""];
+    }
+
+    return out;
+}
+
 - (void)startLoading {
+    if ([MVWebTrustURLProtocol isAdURL:self.request.URL]) {
+        MVLog(@"WebAdBlock blocked -> %@", self.request.URL.absoluteString);
+        [self serveBlockedResponseForURL:self.request.URL];
+        return;
+    }
+
     NSMutableURLRequest *mutableReq = [self.request mutableCopy];
     [NSURLProtocol setProperty:@YES forKey:kMVWebHandledKey inRequest:mutableReq];
 
@@ -48,6 +252,8 @@ static NSString *const kMVWebHandledKey = @"MVWebTrustProtocolHandled";
     self.dataTask = nil;
     [self.trustSession invalidateAndCancel];
     self.trustSession = nil;
+    self.bufferedData = nil;
+    self.bufferedResponse = nil;
 }
 
 - (void)URLSession:(NSURLSession *)session
@@ -84,6 +290,15 @@ didReceiveResponse:(NSURLResponse *)response
  completionHandler:(void (^)(NSURLSessionResponseDisposition))completionHandler {
     (void)session;
     (void)dataTask;
+    NSString *mime = [response.MIMEType lowercaseString] ?: @"";
+    if ([mime isEqualToString:@"text/html"]) {
+        self.bufferingHtml = YES;
+        self.bufferedResponse = response;
+        self.bufferedData = [NSMutableData data];
+        completionHandler(NSURLSessionResponseAllow);
+        return;
+    }
+    self.bufferingHtml = NO;
     [self.client URLProtocol:self didReceiveResponse:response cacheStoragePolicy:NSURLCacheStorageNotAllowed];
     completionHandler(NSURLSessionResponseAllow);
 }
@@ -93,6 +308,20 @@ didReceiveResponse:(NSURLResponse *)response
     didReceiveData:(NSData *)data {
     (void)session;
     (void)dataTask;
+    if (self.bufferingHtml) {
+        if (self.bufferedData.length + data.length <= kMVMaxSanitizeHtmlBytes) {
+            [self.bufferedData appendData:data];
+            return;
+        }
+        // Too large to buffer: flush as-is and switch to streaming
+        self.bufferingHtml = NO;
+        [self.client URLProtocol:self didReceiveResponse:self.bufferedResponse cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+        if (self.bufferedData.length > 0) {
+            [self.client URLProtocol:self didLoadData:self.bufferedData];
+        }
+        self.bufferedData = nil;
+        self.bufferedResponse = nil;
+    }
     [self.client URLProtocol:self didLoadData:data];
 }
 
@@ -101,11 +330,44 @@ didReceiveResponse:(NSURLResponse *)response
 didCompleteWithError:(NSError *)error {
     (void)session;
     (void)task;
-    if (error) {
+    if (self.bufferingHtml && !error) {
+        NSString *html = [[NSString alloc] initWithData:self.bufferedData encoding:NSUTF8StringEncoding];
+        NSData *outData = self.bufferedData;
+        if (html.length > 0) {
+            NSString *clean = [self sanitizeEmbedHTML:html forURL:self.bufferedResponse.URL ?: self.request.URL];
+            NSData *reenc = [clean dataUsingEncoding:NSUTF8StringEncoding];
+            if (reenc.length > 0) outData = reenc;
+        }
+        NSURLResponse *outResp = self.bufferedResponse;
+        if ([outResp isKindOfClass:[NSHTTPURLResponse class]]) {
+            NSHTTPURLResponse *http = (NSHTTPURLResponse *)outResp;
+            NSMutableDictionary *hdrs = [NSMutableDictionary dictionary];
+            for (id k in http.allHeaderFields) {
+                NSString *ks = [k description];
+                if ([ks caseInsensitiveCompare:@"Content-Length"] == NSOrderedSame ||
+                    [ks caseInsensitiveCompare:@"Content-Encoding"] == NSOrderedSame) {
+                    continue;
+                }
+                hdrs[ks] = [http.allHeaderFields[k] description];
+            }
+            hdrs[@"Content-Length"] = [NSString stringWithFormat:@"%lu", (unsigned long)outData.length];
+            outResp = [[NSHTTPURLResponse alloc] initWithURL:http.URL ?: self.request.URL
+                                                  statusCode:http.statusCode
+                                                 HTTPVersion:@"HTTP/1.1"
+                                                headerFields:hdrs];
+        }
+        [self.client URLProtocol:self didReceiveResponse:outResp cacheStoragePolicy:NSURLCacheStorageNotAllowed];
+        if (outData.length > 0) {
+            [self.client URLProtocol:self didLoadData:outData];
+        }
+        [self.client URLProtocolDidFinishLoading:self];
+    } else if (error) {
         [self.client URLProtocol:self didFailWithError:error];
     } else {
         [self.client URLProtocolDidFinishLoading:self];
     }
+    self.bufferedData = nil;
+    self.bufferedResponse = nil;
     [self.trustSession finishTasksAndInvalidate];
 }
 
@@ -273,7 +535,7 @@ didCompleteWithError:(NSError *)error {
     if (fb.referer.length > 0) {
         [req setValue:fb.referer forHTTPHeaderField:@"Referer"];
     }
-    MVLog(@"WebPlayer loading [%@]: %@", lbl, fb.url);
+    MVLog(@"WebPlayer loading [%@] (AdBlock ON): %@", lbl, fb.url);
     [self.spinner startAnimating];
     [self.webView loadRequest:req];
 }
@@ -294,7 +556,7 @@ didCompleteWithError:(NSError *)error {
 - (void)pickSourceTapped:(UIButton *)sender {
     if (self.fallbacks.count <= 1) return;
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Выберите веб-источник"
-                                                                message:@"Turbo и Alloha воспроизводят фильм целиком без 5-минутной заглушки"
+                                                                message:@"Встроенный блокировщик рекламы активен для всех источников"
                                                          preferredStyle:UIAlertControllerStyleActionSheet];
     __weak typeof(self) weakSelf = self;
     for (NSUInteger i = 0; i < self.fallbacks.count; i++) {
@@ -319,24 +581,54 @@ didCompleteWithError:(NSError *)error {
 shouldStartLoadWithRequest:(NSURLRequest *)request
  navigationType:(UIWebViewNavigationType)navigationType {
     (void)webView;
-    // Block ad click-through popups in external domains while allowing iframe sub-navigations
+    NSURL *reqUrl = request.URL;
+    if ([MVWebTrustURLProtocol isAdURL:reqUrl]) {
+        MVLog(@"WebPlayer blocked ad navigation -> %@", reqUrl.absoluteString);
+        return NO;
+    }
+
+    NSString *host = [reqUrl.host lowercaseString] ?: @"";
+    MVFallbackLink *cur = (self.currentIndex >= 0 && (NSUInteger)self.currentIndex < self.fallbacks.count)
+        ? self.fallbacks[(NSUInteger)self.currentIndex]
+        : nil;
+    NSString *curHost = [[NSURL URLWithString:cur.url ?: @""].host lowercaseString] ?: @"";
+
+    // Block ad click-through popups and off-domain top-level redirects
     if (navigationType == UIWebViewNavigationTypeLinkClicked) {
-        NSString *host = [request.URL.host lowercaseString];
-        MVFallbackLink *cur = (self.currentIndex >= 0 && (NSUInteger)self.currentIndex < self.fallbacks.count)
-            ? self.fallbacks[(NSUInteger)self.currentIndex]
-            : nil;
-        NSString *curHost = [[NSURL URLWithString:cur.url ?: @""].host lowercaseString];
         if (curHost.length > 0 && host.length > 0 && ![host isEqualToString:curHost]) {
-            MVLog(@"WebPlayer blocked popup click -> %@", request.URL.absoluteString);
+            MVLog(@"WebPlayer blocked popup click -> %@", reqUrl.absoluteString);
             return NO;
         }
+    }
+    if (navigationType == UIWebViewNavigationTypeOther &&
+        request.mainDocumentURL &&
+        [reqUrl.absoluteString isEqualToString:request.mainDocumentURL.absoluteString] &&
+        curHost.length > 0 && host.length > 0 &&
+        ![host isEqualToString:curHost] &&
+        ![host hasSuffix:[@"." stringByAppendingString:curHost]]) {
+        MVLog(@"WebPlayer blocked off-domain top redirect -> %@", reqUrl.absoluteString);
+        return NO;
     }
     return YES;
 }
 
 - (void)webViewDidFinishLoad:(UIWebView *)webView {
-    (void)webView;
     [self.spinner stopAnimating];
+    // ES5-safe ad-shield for iOS 9 Safari WebView
+    NSString *adShieldJS =
+        @"(function(){"
+        @"  try {"
+        @"    window.open = function(){ return null; };"
+        @"    var st = document.getElementById('mv-adblock-style');"
+        @"    if (!st) {"
+        @"      st = document.createElement('style');"
+        @"      st.id = 'mv-adblock-style';"
+        @"      st.innerHTML = '[class*=\"vast\"],[id*=\"vast\"],[class*=\"ad-banner\"],[class*=\"ad_banner\"],[class*=\"preroll\"],[class*=\"midroll\"],a[target=\"_blank\"][style*=\"position: fixed\"],a[target=\"_blank\"][style*=\"position: absolute\"]{display:none!important;pointer-events:none!important;opacity:0!important;}';"
+        @"      (document.head || document.documentElement).appendChild(st);"
+        @"    }"
+        @"  } catch(e) {}"
+        @"})();";
+    [webView stringByEvaluatingJavaScriptFromString:adShieldJS];
 }
 
 - (void)webView:(UIWebView *)webView didFailLoadWithError:(NSError *)error {

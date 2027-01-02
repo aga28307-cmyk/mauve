@@ -23,6 +23,8 @@
 @property (nonatomic, assign) NSInteger duration;
 @property (nonatomic, copy) NSString *rawHls;
 @property (nonatomic, copy) NSArray<NSString *> *audioNames;
+@property (nonatomic, copy) NSArray<NSString *> *audioHlsUrls;
+- (NSString *)hlsForAudioIndex:(NSInteger)audioIndex;
 @end
 
 @interface MVSeason : NSObject
@@ -40,12 +42,15 @@
 @interface MVSources : NSObject
 @property (nonatomic, copy) NSString *kpId;
 @property (nonatomic, copy) NSString *title;
+@property (nonatomic, copy) NSString *providerName; // "Turbo", "Collaps", etc.
 @property (nonatomic, assign) BOOL blocked;
 @property (nonatomic, copy) NSString *kind; // "movie", "series", "none"
 @property (nonatomic, copy) NSString *movieRawHls;
 @property (nonatomic, copy) NSArray<NSString *> *movieAudioNames;
+@property (nonatomic, copy) NSArray<NSString *> *movieAudioHlsUrls;
 @property (nonatomic, copy) NSArray<MVSeason *> *seasons;
 @property (nonatomic, copy) NSArray<MVFallbackLink *> *fallbacks;
+- (NSString *)movieHlsForAudioIndex:(NSInteger)audioIndex;
 @end
 
 @interface MVProgress : NSObject

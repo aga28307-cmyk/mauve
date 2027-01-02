@@ -418,13 +418,13 @@ static void *kMVPlayerItemStatusContext = &kMVPlayerItemStatusContext;
         strongSelf.context.sources = sources;
         NSString *freshHls = nil;
         if ([sources.kind isEqualToString:@"movie"]) {
-            freshHls = sources.movieRawHls;
+            freshHls = [sources movieHlsForAudioIndex:strongSelf.context.audioIndex];
         } else if ([sources.kind isEqualToString:@"series"]) {
             for (MVSeason *s in sources.seasons) {
                 if (s.season == strongSelf.context.season) {
                     for (MVEpisode *ep in s.episodes) {
                         if ([ep.episode isEqualToString:strongSelf.context.episode]) {
-                            freshHls = ep.rawHls;
+                            freshHls = [ep hlsForAudioIndex:strongSelf.context.audioIndex];
                             break;
                         }
                     }
@@ -551,7 +551,7 @@ static void *kMVPlayerItemStatusContext = &kMVPlayerItemStatusContext;
     if (!ep) return;
     self.context.season = season;
     self.context.episode = ep.episode;
-    self.context.rawHls = ep.rawHls;
+    self.context.rawHls = [ep hlsForAudioIndex:self.context.audioIndex];
     self.context.resumeSeconds = 0;
     [self loadCurrentContextIntoPlayer];
 }

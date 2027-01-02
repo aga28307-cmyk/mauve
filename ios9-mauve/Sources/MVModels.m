@@ -72,6 +72,17 @@ static BOOL MVBool(id obj) {
 @end
 
 @implementation MVEpisode
+- (NSString *)hlsForAudioIndex:(NSInteger)audioIndex {
+    if (self.audioHlsUrls.count > 0) {
+        if (audioIndex >= 0 && (NSUInteger)audioIndex < self.audioHlsUrls.count) {
+            NSString *u = self.audioHlsUrls[(NSUInteger)audioIndex];
+            if (u.length > 0) return u;
+        }
+        NSString *first = self.audioHlsUrls.firstObject;
+        if (first.length > 0) return first;
+    }
+    return self.rawHls ?: @"";
+}
 @end
 
 @implementation MVSeason
@@ -86,12 +97,26 @@ static BOOL MVBool(id obj) {
     if (self) {
         _kpId = @"";
         _title = @"";
+        _providerName = @"";
         _kind = @"none";
         _movieAudioNames = @[];
+        _movieAudioHlsUrls = @[];
         _seasons = @[];
         _fallbacks = @[];
     }
     return self;
+}
+
+- (NSString *)movieHlsForAudioIndex:(NSInteger)audioIndex {
+    if (self.movieAudioHlsUrls.count > 0) {
+        if (audioIndex >= 0 && (NSUInteger)audioIndex < self.movieAudioHlsUrls.count) {
+            NSString *u = self.movieAudioHlsUrls[(NSUInteger)audioIndex];
+            if (u.length > 0) return u;
+        }
+        NSString *first = self.movieAudioHlsUrls.firstObject;
+        if (first.length > 0) return first;
+    }
+    return self.movieRawHls ?: @"";
 }
 @end
 
