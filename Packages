@@ -1,0 +1,18 @@
+Package: com.alex.mauve
+Version: 1.10.0
+Architecture: iphoneos-arm
+Maintainer: Alex
+Installed-Size: 804
+Depends: firmware (>= 9.0), uikittools
+Filename: debs/com.alex.mauve_1.10.0_iphoneos-arm.deb
+Size: 416706
+MD5sum: 0d9202ef8323226c8532ab4e443041c0
+SHA1: 1cd4bb2cd7c87bbaa903fee2f5beadb20cc2b658
+SHA256: 2a585ca197aee4c5f66d49e490b9958547c00ab461c91a1c0b5f9e22479d0460
+Section: Multimedia
+Homepage: https://github.com/aga28307-cmyk/mauve
+Description: Автономный кинотеатр Mauve для iPad (iOS 9)
+Author: Alex
+Icon: file:///Applications/Mauve.app/Icon-76.png
+Name: Mauve Cinema
+
