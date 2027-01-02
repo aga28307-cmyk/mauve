@@ -171,6 +171,31 @@ data class HandoffPayload(
 )
 
 @Immutable
+data class MovieCollection(
+    val id: String,
+    val name: String,
+    val emoji: String = "🎬",
+    val kpIds: List<String> = emptyList(),
+    val createdAtEpochMs: Long = System.currentTimeMillis()
+)
+
+@Immutable
+data class MirrorHealthSnapshot(
+    val mirror: PlayerMirror,
+    val ewmaLatencyMs: Long = 0L,
+    val successCount: Int = 0,
+    val failureCount: Int = 0,
+    val lastFailureEpochMs: Long = 0L
+) {
+    val badgeText: String
+        get() = when {
+            failureCount > successCount && failureCount > 0 -> "Сбой"
+            ewmaLatencyMs > 0L -> "${ewmaLatencyMs} мс"
+            else -> mirror.label
+        }
+}
+
+@Immutable
 data class RecommendedMovie(
     val movie: CatalogMovie,
     val matchPercent: Int,

@@ -25,7 +25,9 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddTask
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -34,10 +36,12 @@ import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -73,12 +77,44 @@ fun BookmarksScreen(
     onToggleFavorite: (CatalogMovie) -> Unit,
     onToggleWishlist: (CatalogMovie) -> Unit,
     onMarkAsWatched: (CatalogMovie) -> Unit,
+    onCreateCollection: (name: String, emoji: String) -> Unit = { _, _ -> },
+    onDeleteCollection: (collectionId: String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = CinemaTheme.colors
     var viewMode by remember { mutableIntStateOf(0) } // 0 = Список (Telegram swipe), 1 = Сетка
+    var selectedCollectionId by remember { mutableStateOf<String?>(null) }
+    var showCreateCollectionDialog by remember { mutableStateOf(false) }
     val swipeGroupState = rememberTelegramSwipeGroupState()
     val gridColumns = if (isExpandedScreen) 4 else 2
+
+    val activeCollection = remember(uiState.collections, selectedCollectionId) {
+        uiState.collections.firstOrNull { it.id == selectedCollectionId }
+    }
+    val allKnownMoviesById = remember(
+        uiState.favoriteMovies,
+        uiState.watchedItems,
+        uiState.likedMovies,
+        uiState.recentlyWatched,
+        uiState.allCatalogMovies
+    ) {
+        buildMap<String, CatalogMovie> {
+            uiState.allCatalogMovies.forEach { put(it.kpId, it) }
+            uiState.watchedItems.forEach { put(it.movie.kpId, it.movie) }
+            uiState.likedMovies.forEach { put(it.kpId, it) }
+            uiState.recentlyWatched.forEach { put(it.kpId, it) }
+            uiState.favoriteMovies.forEach { put(it.kpId, it) }
+        }
+    }
+    val displayedSavedMovies = remember(activeCollection, uiState.favoriteMovies, allKnownMoviesById) {
+        if (activeCollection == null) {
+            uiState.favoriteMovies
+        } else {
+            activeCollection.kpIds.map { id ->
+                allKnownMoviesById[id] ?: CatalogMovie(kpId = id, title = "Фильм #$id")
+            }
+        }
+    }
 
     val wishlistIds = remember(uiState.wishlistItems) {
         uiState.wishlistItems.mapNotNull { it.matchedMovie?.kpId }.toSet()
@@ -86,8 +122,8 @@ fun BookmarksScreen(
     val watchedIds = remember(uiState.watchedItems) {
         uiState.watchedItems.map { it.movie.kpId }.toSet()
     }
-    val favoriteRows = remember(uiState.favoriteMovies, gridColumns) {
-        uiState.favoriteMovies.chunked(gridColumns)
+    val favoriteRows = remember(displayedSavedMovies, gridColumns) {
+        displayedSavedMovies.chunked(gridColumns)
     }
 
     MauveBackdrop(
@@ -175,6 +211,96 @@ fun BookmarksScreen(
                 }
             }
 
+            // Custom Collections / Folders Strip (#28)
+            item(key = "bm_collections", contentType = "bm_collections") {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Мои коллекции",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.textPrimary
+                        )
+                        if (activeCollection != null) {
+                            Text(
+                                text = "Удалить папку",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textMuted,
+                                modifier = Modifier.clickable {
+                                    onDeleteCollection(activeCollection.id)
+                                    selectedCollectionId = null
+                                }
+                            )
+                        }
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        item(key = "col_all") {
+                            val selected = activeCollection == null
+                            Surface(
+                                onClick = { selectedCollectionId = null },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) colors.accent else colors.surface,
+                                border = BorderStroke(1.dp, if (selected) colors.accent else colors.cardBorder)
+                            ) {
+                                Text(
+                                    text = "Все (${uiState.favoriteMovies.size})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (selected) colors.onAccent else colors.textSecondary,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+                        items(uiState.collections, key = { "col_${it.id}" }) { col ->
+                            val selected = activeCollection?.id == col.id
+                            Surface(
+                                onClick = { selectedCollectionId = if (selected) null else col.id },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (selected) colors.accent else colors.surface,
+                                border = BorderStroke(1.dp, if (selected) colors.accent else colors.cardBorder)
+                            ) {
+                                Text(
+                                    text = "${col.emoji} ${col.name} (${col.kpIds.size})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (selected) colors.onAccent else colors.textPrimary,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+                        item(key = "col_new") {
+                            Surface(
+                                onClick = { showCreateCollectionDialog = true },
+                                shape = RoundedCornerShape(10.dp),
+                                color = colors.surfaceSecondaryButton,
+                                border = BorderStroke(1.dp, colors.cardBorder)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Add,
+                                        contentDescription = "Новая коллекция",
+                                        tint = colors.accent,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "Папка",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = colors.textSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             item(key = "bm_saved_header", contentType = "bm_saved_header") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -182,11 +308,15 @@ fun BookmarksScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "Сохранённые · ${uiState.favoriteMovies.size}",
+                        text = if (activeCollection != null) {
+                            "${activeCollection.emoji} ${activeCollection.name} · ${displayedSavedMovies.size}"
+                        } else {
+                            "Сохранённые · ${displayedSavedMovies.size}"
+                        },
                         style = MaterialTheme.typography.titleMedium,
                         color = colors.textPrimary
                     )
-                    if (uiState.favoriteMovies.isNotEmpty()) {
+                    if (displayedSavedMovies.isNotEmpty()) {
                         MauveSegmentedSwitch(
                             options = listOf("Список", "Сетка"),
                             selectedIndex = viewMode,
@@ -196,7 +326,7 @@ fun BookmarksScreen(
                 }
             }
 
-            if (uiState.favoriteMovies.isEmpty()) {
+            if (displayedSavedMovies.isEmpty()) {
                 item(key = "bm_empty", contentType = "bm_empty") {
                     LiquidGlassCard(modifier = Modifier.fillMaxWidth()) {
                         Column(
@@ -204,12 +334,16 @@ fun BookmarksScreen(
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
-                                text = "Пока пусто",
+                                text = if (activeCollection != null) "В папке пока пусто" else "Пока пусто",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = colors.textPrimary
                             )
                             Text(
-                                text = "Сохраняйте фильмы в плеере или из подборки дня — они появятся здесь.",
+                                text = if (activeCollection != null) {
+                                    "Откройте карточку любого фильма и нажмите «В коллекцию», чтобы добавить его сюда."
+                                } else {
+                                    "Сохраняйте фильмы в плеере или из подборки дня — они появятся здесь."
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.textSecondary
                             )
@@ -218,7 +352,7 @@ fun BookmarksScreen(
                 }
             } else if (viewMode == 0) {
                 itemsIndexed(
-                    items = uiState.favoriteMovies,
+                    items = displayedSavedMovies,
                     key = { _, movie -> "bm_swipe_${movie.kpId}" },
                     contentType = { _, _ -> "bm_swipe_row" }
                 ) { _, movie ->
@@ -273,6 +407,13 @@ fun BookmarksScreen(
             }
         }
         }
+    }
+
+    if (showCreateCollectionDialog) {
+        CreateCollectionDialog(
+            onCreate = onCreateCollection,
+            onDismiss = { showCreateCollectionDialog = false }
+        )
     }
 }
 

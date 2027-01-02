@@ -75,13 +75,20 @@ import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.size.Precision
 import coil.size.Size
+import android.widget.Toast
 import androidx.compose.material.icons.rounded.CastConnected
+import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.runtime.rememberCoroutineScope
 import com.example.kinopoisk.data.CatalogMovie
 import com.example.kinopoisk.data.MovieCastMember
+import com.example.kinopoisk.data.MovieCollection
+import com.example.kinopoisk.data.MovieShareCardGenerator
 import com.example.kinopoisk.data.MovieTimecodeNote
 import com.example.kinopoisk.data.PlaybackProgress
 import com.example.kinopoisk.data.SeriesProgressState
 import com.example.kinopoisk.domain.MediaType
+import kotlinx.coroutines.launch
 import com.example.kinopoisk.ui.components.MauveBackdrop
 import com.example.kinopoisk.ui.components.MauvePrimaryButton
 import com.example.kinopoisk.ui.components.MauveSecondaryButton
@@ -108,6 +115,7 @@ fun MovieDetailScreen(
     userRatings: Map<String, Int> = emptyMap(),
     seriesProgress: SeriesProgressState? = null,
     timecodeNotes: List<MovieTimecodeNote> = emptyList(),
+    collections: List<MovieCollection> = emptyList(),
     onLoadDetails: () -> Unit,
     onBack: () -> Unit,
     onWatchNow: (resumeImmediately: Boolean) -> Unit,
@@ -124,6 +132,9 @@ fun MovieDetailScreen(
     onAddTimecodeNote: (positionSeconds: Long, text: String, isSpoiler: Boolean) -> Unit = { _, _, _ -> },
     onDeleteTimecodeNote: (noteId: String) -> Unit = {},
     onJumpToTimecode: (positionSeconds: Long) -> Unit = {},
+    onToggleMovieCollection: (collectionId: String) -> Unit = {},
+    onCreateMovieCollection: (name: String, emoji: String) -> Unit = { _, _ -> },
+    onDeleteMovieCollection: (collectionId: String) -> Unit = {},
     onSendToPc: () -> Unit = {},
     onSelectRelatedMovie: (CatalogMovie) -> Unit,
     onSearchCastInCatalog: (String) -> Unit = {},
@@ -132,9 +143,12 @@ fun MovieDetailScreen(
 ) {
     val colors = CinemaTheme.colors
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
     var synopsisExpanded by remember(movie.kpId) { mutableStateOf(false) }
     var selectedCastMember by remember(movie.kpId) { mutableStateOf<MovieCastMember?>(null) }
+    var showCollectionsSheet by remember(movie.kpId) { mutableStateOf(false) }
+    var isGeneratingCard by remember(movie.kpId) { mutableStateOf(false) }
 
     LaunchedEffect(movie.kpId) {
         scrollState.scrollTo(0)
@@ -374,6 +388,39 @@ fun MovieDetailScreen(
                         height = 46.dp,
                         onClick = onSendToPc,
                         modifier = Modifier.weight(0.75f)
+                    )
+                }
+
+                // Utility row: Custom Collections (#28) + PNG Share Postcard (#32)
+                val memberCollectionsCount = collections.count { movie.kpId in it.kpIds }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    MauveSecondaryButton(
+                        text = if (memberCollectionsCount > 0) "В папках ($memberCollectionsCount)" else "В коллекцию",
+                        leadingIcon = Icons.Rounded.CreateNewFolder,
+                        active = memberCollectionsCount > 0,
+                        height = 42.dp,
+                        onClick = { showCollectionsSheet = true },
+                        modifier = Modifier.weight(1f)
+                    )
+                    MauveSecondaryButton(
+                        text = if (isGeneratingCard) "Создаём..." else "Открытка PNG",
+                        leadingIcon = Icons.Rounded.Image,
+                        height = 42.dp,
+                        onClick = {
+                            if (isGeneratingCard) return@MauveSecondaryButton
+                            isGeneratingCard = true
+                            scope.launch {
+                                val res = MovieShareCardGenerator.generateAndShare(context, movie, userRating)
+                                isGeneratingCard = false
+                                res.onFailure {
+                                    Toast.makeText(context, "Не удалось создать открытку", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
                     )
                 }
 
@@ -712,6 +759,18 @@ fun MovieDetailScreen(
                 onSelectMovie = onSelectRelatedMovie,
                 onSearchInCatalog = onSearchCastInCatalog,
                 onDismiss = { selectedCastMember = null }
+            )
+        }
+
+        if (showCollectionsSheet) {
+            AddToCollectionSheet(
+                movieTitle = movie.title,
+                kpId = movie.kpId,
+                collections = collections,
+                onToggleMembership = onToggleMovieCollection,
+                onCreateCollection = onCreateMovieCollection,
+                onDeleteCollection = onDeleteMovieCollection,
+                onDismiss = { showCollectionsSheet = false }
             )
         }
     }

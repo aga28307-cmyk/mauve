@@ -20,7 +20,8 @@ data class ParsedLibraryBackup(
     val wishlistTitles: List<Pair<String, Boolean>>,
     val progressMap: Map<String, PlaybackProgress>,
     val seriesProgress: Map<String, SeriesProgressState> = emptyMap(),
-    val timecodeNotes: Map<String, List<MovieTimecodeNote>> = emptyMap()
+    val timecodeNotes: Map<String, List<MovieTimecodeNote>> = emptyMap(),
+    val collections: List<MovieCollection> = emptyList()
 )
 
 object LibraryBackupCodec {
@@ -40,6 +41,7 @@ object LibraryBackupCodec {
         progressMap: Map<String, PlaybackProgress>,
         seriesProgress: Map<String, SeriesProgressState> = emptyMap(),
         timecodeNotes: Map<String, List<MovieTimecodeNote>> = emptyMap(),
+        collections: List<MovieCollection> = emptyList(),
         exportedAtEpochMs: Long = System.currentTimeMillis()
     ): String {
         val payload = linkedMapOf<String, Any?>(
@@ -81,6 +83,15 @@ object LibraryBackupCodec {
                     "text" to note.text,
                     "isSpoiler" to note.isSpoiler,
                     "createdAtEpochMs" to note.createdAtEpochMs
+                )
+            },
+            "collections" to collections.map { col ->
+                mapOf(
+                    "id" to col.id,
+                    "name" to col.name,
+                    "emoji" to col.emoji,
+                    "kpIds" to col.kpIds.distinct(),
+                    "createdAtEpochMs" to col.createdAtEpochMs
                 )
             }
         )
@@ -179,6 +190,20 @@ object LibraryBackupCodec {
             )
         }
 
+        val collectionsRaw = root["collections"] as? List<*>
+        val collections = collectionsRaw?.mapNotNull { entry ->
+            val cm = entry as? Map<*, *> ?: return@mapNotNull null
+            val id = (cm["id"] as? String)?.trim()?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+            val name = (cm["name"] as? String)?.trim()?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+            val emoji = (cm["emoji"] as? String)?.trim()?.takeIf(String::isNotBlank) ?: "🎬"
+            val kpIds = (cm["kpIds"] as? List<*>)
+                ?.mapNotNull { (it as? String)?.trim()?.takeIf(String::isNotBlank) }
+                ?.distinct()
+                .orEmpty()
+            val createdAt = (cm["createdAtEpochMs"] as? Number)?.toLong() ?: exportedAt
+            MovieCollection(id = id, name = name, emoji = emoji, kpIds = kpIds, createdAtEpochMs = createdAt)
+        }.orEmpty()
+
         ParsedLibraryBackup(
             schemaVersion = version,
             exportedAtEpochMs = exportedAt,
@@ -189,7 +214,8 @@ object LibraryBackupCodec {
             wishlistTitles = wishlist,
             progressMap = progress,
             seriesProgress = seriesProgress,
-            timecodeNotes = timecodeNotes.mapValues { (_, list) -> list.sortedBy { it.positionSeconds } }
+            timecodeNotes = timecodeNotes.mapValues { (_, list) -> list.sortedBy { it.positionSeconds } },
+            collections = collections
         )
     }
 

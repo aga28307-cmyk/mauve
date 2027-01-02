@@ -8,6 +8,8 @@ import com.example.kinopoisk.data.CatalogFilter
 import com.example.kinopoisk.data.CatalogMovie
 import com.example.kinopoisk.data.CuratedKinopoiskCatalog
 import com.example.kinopoisk.data.HandoffConfig
+import com.example.kinopoisk.data.MirrorHealthSnapshot
+import com.example.kinopoisk.data.MovieCollection
 import com.example.kinopoisk.data.MovieTimecodeNote
 import com.example.kinopoisk.data.PlaybackProgress
 import com.example.kinopoisk.data.PlayerMirror
@@ -82,9 +84,11 @@ data class KinopoiskUiState(
     val isAiThinking: Boolean = false,
     val aiResult: AiAdvisorResult? = null,
 
-    // Series Tracker SxxExx (#23), Timecode Notes (#24), and LAN Handoff (#14 / #84)
+    // Series Tracker SxxExx (#23), Timecode Notes (#24), Collections (#28), Mirror Health (#8) & LAN Handoff (#14 / #84)
     val seriesProgressMap: Map<String, SeriesProgressState> = emptyMap(),
     val timecodeNotesMap: Map<String, List<MovieTimecodeNote>> = emptyMap(),
+    val collections: List<MovieCollection> = emptyList(),
+    val mirrorHealthMap: Map<PlayerMirror, MirrorHealthSnapshot> = emptyMap(),
     val handoffConfig: HandoffConfig = HandoffConfig(),
     val isHandoffSheetOpen: Boolean = false,
     val isHandoffBusy: Boolean = false,

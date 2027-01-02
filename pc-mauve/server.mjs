@@ -936,7 +936,9 @@ async function handleGetStreams(kpId, forceRefresh = false) {
         const type = String(item.type || `STREAM_${idx + 1}`).toUpperCase();
         const rawUrl = item.iframeUrl.trim();
         const directUrl = rawUrl.startsWith("//") ? `https:${rawUrl}` : rawUrl;
+        const t0 = Date.now();
         const healthy = await probeStreamHealth(directUrl, `${usedOrigin}/`, type);
+        const latencyMs = Math.max(15, Date.now() - t0);
         const quality = item.quality && item.quality !== "null" ? String(item.quality).trim() : "";
         const translation =
           item.translation && !/^не указано$/i.test(String(item.translation).trim())
@@ -951,7 +953,8 @@ async function handleGetStreams(kpId, forceRefresh = false) {
             ? `/player-frame?url=${encodeURIComponent(directUrl)}&type=ALLOHA`
             : directUrl;
 
-        const score = (healthy ? 1000 : 0) + (STREAM_TYPE_PRIORITY[type] || 30) + balancerBonusScore(type);
+        const latencyPenalty = healthy ? Math.min(80, Math.round(latencyMs / 35)) : 200;
+        const score = (healthy ? 1000 : 0) + (STREAM_TYPE_PRIORITY[type] || 30) + balancerBonusScore(type) - latencyPenalty;
         return {
           id: `${type}_${idx}`,
           type,
@@ -961,6 +964,7 @@ async function handleGetStreams(kpId, forceRefresh = false) {
           directUrl,
           embedUrl,
           healthy,
+          latencyMs,
           score
         };
       })

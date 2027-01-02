@@ -1,22 +1,22 @@
 {
   "publishedAt": "2027-01-02",
-  "releaseNotes": "Диалоговый KinoAI (многошаговый чат с уточнениями «покороче»/«без ужасов», режим «Кино на двоих» и поиск «По забытому сюжету»), посерийный трекер сериалов SxxExx, личные таймкод-заметки со спойлер-шторкой и бесшовный Handoff по Wi-Fi (с 6-значным PIN) между Android, Windows PC и iPad (iOS 9).",
+  "releaseNotes": "Адаптивный ранжировщик зеркал и источников с измерением задержки (EWMA) и сменой источника в 1 клик, пользовательские коллекции / папки с эмодзи (с синхронизацией через JSON-бэкап), генератор PNG-открыток фильма для Telegram/Stories на Android, а также диагностика сети/Cydia/Handoff и кнопки быстрого пропуска -15с/+30с на iPad (iOS 9).",
   "mandatory": false,
   "android": {
-    "versionName": "1.8.0",
-    "versionCode": 23,
-    "downloadUrl": "https://github.com/aga28307-cmyk/mauve/releases/download/v1.8.0/mauve-1.8.0-release.apk",
-    "fileSizeBytes": 8585511,
-    "sha256": "4a6d30e8cbdd57f06984ce39a47761675aee30bc158012b2146980cdcaff15be",
-    "releaseNotes": "Диалоговый KinoAI (многошаговые уточнения, «Кино на двоих» под два разных вкуса, угадывание фильма «По сюжету»), посерийный трекер сериалов SxxExx на карточке, личные таймкод-заметки со спойлер-шторкой и переходом к минуте в плеере, а также Wi-Fi Handoff с Mauve PC («На ПК» и «Подхватить с ПК» по PIN).",
+    "versionName": "1.9.0",
+    "versionCode": 24,
+    "downloadUrl": "https://github.com/aga28307-cmyk/mauve/releases/download/v1.9.0/mauve-1.9.0-release.apk",
+    "fileSizeBytes": 8634707,
+    "sha256": "5d3430ac93e37b3d899f6f26e1baff3403460300d5cc7f223e047ab5f2cef99d",
+    "releaseNotes": "Адаптивный ранжировщик зеркал (EWMA-задержка) и кнопка быстрой смены сервера прямо в плеере, пользовательские коллекции / папки с эмодзи на карточке и в Избранном (включены в JSON-бэкап), а также генерация стильной PNG-открытки фильма (с постером, рейтингом КП и вашей оценкой) для отправки в Telegram и мессенджеры.",
     "mandatory": false
   },
   "windows": {
-    "versionName": "1.8.0",
-    "downloadUrl": "https://github.com/aga28307-cmyk/mauve/releases/download/v1.8.0/Mauve-Setup-1.8.0.exe",
-    "fileSizeBytes": 30081790,
-    "sha256": "3278792145dffdda4045054a4da3d44077a2d044146da6cab7d970253428b232",
-    "releaseNotes": "Безопасный Wi-Fi Handoff (изолированный LAN-канал с 6-значным PIN для мгновенной передачи фильма с Android и iPad на ПК), посерийный трекер сериалов SxxExx, личные таймкод-заметки со спойлер-шторкой и обновлённый JSON-бэкап v2 (совместим с Android).",
+    "versionName": "1.9.0",
+    "downloadUrl": "https://github.com/aga28307-cmyk/mauve/releases/download/v1.9.0/Mauve-Setup-1.9.0.exe",
+    "fileSizeBytes": 30082494,
+    "sha256": "0d9aa5dbd6489fea064e44a4b275791db76ccf4c4c7604d0ad8a863639061020",
+    "releaseNotes": "Адаптивный ранжировщик источников с замером задержки (мс) и 1-клик кнопкой «⇄ Другой» в плеере, а также пользовательские коллекции / папки с эмодзи в Избранном и на карточке фильма с полной совместимостью JSON-бэкапа с Android.",
     "mandatory": false
   }
 }

@@ -2769,19 +2769,38 @@
   }
 
   function renderFavorites() {
+    const cols = Array.isArray(state.collections) ? state.collections : [];
+    const activeCol = cols.find((c) => c.id === activeCollectionFilterId) || null;
+    const shownMovies = activeCol
+      ? (activeCol.kpIds || []).map((id) => findMovieById(id) || { kpId: id, title: `Фильм #${id}`, posterUrl: `https://st.kp.yandex.net/images/film_big/${id}.jpg`, year: 0, ratingKp: 0, genres: [] })
+      : state.favorites;
     return `
       <div class="top-bar">
         <div>
-          <div class="page-title">Избранное</div>
-          <div class="page-sub">Сохранённые фильмы · ${state.favorites.length}</div>
+          <div class="page-title">${activeCol ? `${esc(activeCol.emoji || "🎬")} ${esc(activeCol.name)}` : "Избранное"}</div>
+          <div class="page-sub">${activeCol ? `Коллекция · ${shownMovies.length}` : `Сохранённые фильмы · ${state.favorites.length}`}</div>
+        </div>
+        <div style="display:flex;gap:8px;">
+          ${activeCol ? `<button class="btn-secondary" id="deleteActiveCollectionBtn">Удалить папку</button>` : ""}
+          <button class="btn-secondary" id="createCollectionBtn">+ Папка</button>
         </div>
       </div>
-      ${state.favorites.length ? `
-        <div class="movie-grid">${state.favorites.map((m) => renderMovieCardHtml(m)).join("")}</div>
+
+      <div class="chip-row" style="margin-bottom:14px;">
+        <button class="chip-btn ${!activeCol ? "active" : ""}" data-col-filter="">Все (${state.favorites.length})</button>
+        ${cols.map((c) => `
+          <button class="chip-btn ${activeCol?.id === c.id ? "active" : ""}" data-col-filter="${esc(c.id)}">
+            ${esc(c.emoji || "🎬")} ${esc(c.name)} (${(c.kpIds || []).length})
+          </button>
+        `).join("")}
+      </div>
+
+      ${shownMovies.length ? `
+        <div class="movie-grid">${shownMovies.map((m) => renderMovieCardHtml(m)).join("")}</div>
       ` : `
         <div class="card" style="text-align:center;padding:28px;">
-          <div style="font-weight:500;">Пока пусто</div>
-          <div class="section-sub" style="margin-top:4px;">Сохраняйте фильмы из каталога или плеера</div>
+          <div style="font-weight:500;">${activeCol ? "В папке пока пусто" : "Пока пусто"}</div>
+          <div class="section-sub" style="margin-top:4px;">${activeCol ? "Откройте карточку фильма и нажмите «📁 В коллекцию»" : "Сохраняйте фильмы из каталога или плеера"}</div>
         </div>
       `}
     `;
@@ -2858,6 +2877,7 @@
           <button class="btn-primary" id="detailWatchBtn" style="height:48px;font-size:15px;">▶ ${movie.mediaType === "SERIES" ? "Смотреть сериал" : "Смотреть фильм"}</button>
           <button class="btn-secondary" id="detailTrailerBtn" style="height:48px;">▷ Трейлер</button>
           <button class="btn-secondary ${isInWl ? "active" : ""}" id="detailWishlistBtn" style="height:48px;">${isInWl ? "✓ В желаниях" : "+ В желания"}</button>
+          <button class="btn-secondary" id="detailCollectionBtn" style="height:48px;">📁 В коллекцию</button>
         </div>
 
         <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
@@ -2982,9 +3002,10 @@
               <span class="section-sub" style="margin-right:4px;">Источник:</span>
               ${playerStreams.map((s) => `
                 <button class="stream-chip ${s.id === activeStream?.id ? "active" : ""}" data-stream-id="${esc(s.id)}">
-                  ${esc(s.label)}
+                  ${esc(s.label)}${s.latencyMs ? ` · ${s.latencyMs} мс` : ""}
                 </button>
               `).join("")}
+              ${playerStreams.length > 1 ? `<button class="stream-chip" id="playerNextStreamBtn">⇄ Другой</button>` : ""}
             </div>
           ` : ""}
 
@@ -4117,6 +4138,25 @@
       const q = encodeURIComponent(`${state.detailMovie.title} ${state.detailMovie.year || ""} официальный трейлер`);
       window.open(`https://www.youtube.com/results?search_query=${q}`, "_blank", "noopener");
     });
+    main.querySelector("#detailCollectionBtn")?.addEventListener("click", () => {
+      if (state.detailMovie) promptAddToCollectionPc(state.detailMovie.kpId);
+    });
+    main.querySelector("#createCollectionBtn")?.addEventListener("click", () => {
+      promptCreateCollectionPc(null);
+    });
+    main.querySelector("#deleteActiveCollectionBtn")?.addEventListener("click", () => {
+      if (!activeCollectionFilterId) return;
+      state.collections = (state.collections || []).filter((c) => c.id !== activeCollectionFilterId);
+      activeCollectionFilterId = "";
+      saveState();
+      render();
+    });
+    main.querySelectorAll("[data-col-filter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        activeCollectionFilterId = btn.dataset.colFilter || "";
+        render();
+      });
+    });
     main.querySelector("#detailWishlistBtn")?.addEventListener("click", () => toggleMovieInWishlist(state.detailMovie));
     main.querySelector("#detailWatchedBtn")?.addEventListener("click", () => toggleInList("watched", state.detailMovie));
     main.querySelector("#detailLikeBtn")?.addEventListener("click", () => toggleInList("liked", state.detailMovie));
@@ -4389,6 +4429,15 @@
       if (state.activePlayerMovie) promptAddTimecodeNotePc(state.activePlayerMovie.kpId);
     });
     main.querySelector("#playerReloadBtn")?.addEventListener("click", () => loadStreamsForMovie(state.activePlayerMovie, true));
+    main.querySelector("#playerNextStreamBtn")?.addEventListener("click", () => {
+      if (playerStreams.length < 2) return;
+      const idx = playerStreams.findIndex((s) => s.id === activeStreamId);
+      const next = playerStreams[(idx + 1) % playerStreams.length];
+      if (next) {
+        activeStreamId = next.id;
+        render();
+      }
+    });
     main.querySelector("#playerPinTopBtn")?.addEventListener("click", () => {
       isAlwaysOnTop = !isAlwaysOnTop;
       try {
@@ -5224,6 +5273,54 @@
     } catch { /* ignore */ }
   }
 
+  let activeCollectionFilterId = "";
+
+  function promptCreateCollectionPc(initialKpId) {
+    const name = prompt("Название новой коллекции (например: На выходные, Космос):");
+    if (!name || !name.trim()) return null;
+    const emoji = prompt("Эмодзи для папки (можно оставить 🎬):", "🎬") || "🎬";
+    state.collections = Array.isArray(state.collections) ? state.collections : [];
+    const col = {
+      id: `col_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      name: name.trim().slice(0, 40),
+      emoji: emoji.trim().slice(0, 4) || "🎬",
+      kpIds: initialKpId ? [String(initialKpId)] : [],
+      createdAtEpochMs: Date.now()
+    };
+    state.collections.unshift(col);
+    saveState();
+    render();
+    return col;
+  }
+
+  function promptAddToCollectionPc(kpId) {
+    const id = String(kpId || "");
+    if (!id) return;
+    state.collections = Array.isArray(state.collections) ? state.collections : [];
+    if (!state.collections.length) {
+      promptCreateCollectionPc(id);
+      return;
+    }
+    const listText = state.collections
+      .map((c, i) => `${i + 1}. ${c.emoji || "🎬"} ${c.name} (${(c.kpIds || []).includes(id) ? "✓ добавлен" : (c.kpIds || []).length})`)
+      .join("\n");
+    const choice = prompt(`Введите номер папки чтобы добавить/убрать, или 0 чтобы создать новую:\n\n${listText}`, "1");
+    if (choice === null) return;
+    const num = Number(choice.trim());
+    if (num === 0) {
+      promptCreateCollectionPc(id);
+      return;
+    }
+    const col = state.collections[num - 1];
+    if (!col) return;
+    const set = new Set(col.kpIds || []);
+    if (set.has(id)) set.delete(id);
+    else set.add(id);
+    col.kpIds = [...set];
+    saveState();
+    render();
+  }
+
   function exportLibraryJsonFile() {
     const flatNotes = [];
     for (const [kpId, list] of Object.entries(state.timecodeNotes || {})) {
@@ -5246,7 +5343,8 @@
       })),
       progressMap: state.progressMap || {},
       seriesProgress: state.seriesProgress || {},
-      timecodeNotes: flatNotes
+      timecodeNotes: flatNotes,
+      collections: state.collections || []
     };
     triggerDownloadFile("mauve-backup.json", JSON.stringify(payload, null, 2), "application/json;charset=utf-8");
   }
@@ -5365,6 +5463,23 @@
           }
         }
       }
+      if (Array.isArray(parsed.collections)) {
+        state.collections = Array.isArray(state.collections) ? state.collections : [];
+        const existingColIds = new Set(state.collections.map((c) => c.id));
+        for (const c of parsed.collections) {
+          if (c && c.id && c.name && !existingColIds.has(c.id)) {
+            state.collections.push({
+              id: String(c.id),
+              name: String(c.name).slice(0, 40),
+              emoji: String(c.emoji || "🎬").slice(0, 4),
+              kpIds: Array.isArray(c.kpIds) ? c.kpIds.map(String) : [],
+              createdAtEpochMs: Number(c.createdAtEpochMs) || Date.now()
+            });
+            existingColIds.add(c.id);
+            added++;
+          }
+        }
+      }
       if (Array.isArray(parsed.wishlist)) {
         const existingTitles = new Set((state.wishlist || []).map((w) => w.rawTitle.toLowerCase()));
         const newTitles = parsed.wishlist
@@ -5424,7 +5539,7 @@
       }
     })
     .catch(() => {
-      if (versionEl) versionEl.textContent = "Mauve v1.8.0";
+      if (versionEl) versionEl.textContent = "Mauve v1.9.0";
     });
 
   render();

@@ -495,7 +495,9 @@ fun KinopoiskApp(
                                         onPlayMovie = ::openMovieDetail,
                                         onToggleFavorite = viewModel::toggleFavoriteMovie,
                                         onToggleWishlist = viewModel::toggleMovieInWishlist,
-                                        onMarkAsWatched = viewModel::markMovieAsWatched
+                                        onMarkAsWatched = viewModel::markMovieAsWatched,
+                                        onCreateCollection = { name, emoji -> viewModel.createCollection(name, emoji) },
+                                        onDeleteCollection = viewModel::deleteCollection
                                     )
                                 }
 
@@ -529,6 +531,7 @@ fun KinopoiskApp(
                                         userRatings = uiState.userRatings,
                                         seriesProgress = uiState.seriesProgressMap[movie.kpId],
                                         timecodeNotes = uiState.timecodeNotesMap[movie.kpId].orEmpty(),
+                                        collections = uiState.collections,
                                         onLoadDetails = { viewModel.loadMovieDetails(movie.kpId) },
                                         onBack = {
                                             if (backStack.size > 1) backStack.removeLastOrNull()
@@ -557,6 +560,13 @@ fun KinopoiskApp(
                                                 backStack.add(playerKey)
                                             }
                                         },
+                                        onToggleMovieCollection = { colId ->
+                                            viewModel.toggleMovieInCollection(colId, movie.kpId)
+                                        },
+                                        onCreateMovieCollection = { name, emoji ->
+                                            viewModel.createCollection(name, emoji, initialKpId = movie.kpId)
+                                        },
+                                        onDeleteMovieCollection = viewModel::deleteCollection,
                                         onSendToPc = { viewModel.sendMovieToPc(movie) },
                                         onSelectRelatedMovie = ::openMovieDetail,
                                         onSearchCastInCatalog = { actorName ->
@@ -597,6 +607,7 @@ fun KinopoiskApp(
                                         isFullscreen = uiState.isPlayerFullscreen,
                                         isIncognitoMode = uiState.isIncognitoMode,
                                         activeMirror = uiState.activePlayerMirror,
+                                        mirrorHealthMap = uiState.mirrorHealthMap,
                                         playerSettings = uiState.playerSettings,
                                         savedProgress = savedProgress,
                                         showResumePrompt = showResumePrompt,
@@ -610,6 +621,9 @@ fun KinopoiskApp(
                                         onToggleWishlist = viewModel::toggleMovieInWishlist,
                                         onToggleFullscreen = viewModel::setPlayerFullscreen,
                                         onSelectMirror = viewModel::selectPlayerMirror,
+                                        onSwitchToNextMirror = viewModel::switchToNextHealthyMirror,
+                                        onReportMirrorSuccess = viewModel::reportMirrorSuccess,
+                                        onReportMirrorFailure = viewModel::reportMirrorFailure,
                                         onSelectQuality = viewModel::selectVideoQuality,
                                         onSelectSpeed = viewModel::selectPlaybackSpeed,
                                         onSelectAudioPreset = viewModel::selectAudioPreset,

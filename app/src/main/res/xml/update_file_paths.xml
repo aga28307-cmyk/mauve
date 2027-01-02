@@ -3,4 +3,7 @@
     <cache-path
         name="mauve_updates"
         path="updates/" />
+    <cache-path
+        name="mauve_share_cards"
+        path="shared_cards/" />
 </paths>

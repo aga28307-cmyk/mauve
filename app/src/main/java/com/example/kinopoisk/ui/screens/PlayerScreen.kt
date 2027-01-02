@@ -125,6 +125,7 @@ import com.example.kinopoisk.findMainActivity
 import com.example.kinopoisk.data.AudioTrackPreset
 import com.example.kinopoisk.data.CatalogMovie
 import com.example.kinopoisk.data.DetectedPlayerTrack
+import com.example.kinopoisk.data.MirrorHealthSnapshot
 import com.example.kinopoisk.data.PlaybackProgress
 import com.example.kinopoisk.data.PlaybackSpeed
 import com.example.kinopoisk.data.PlayerMirror
@@ -158,6 +159,7 @@ fun PlayerScreen(
     isFullscreen: Boolean,
     isIncognitoMode: Boolean = false,
     activeMirror: PlayerMirror,
+    mirrorHealthMap: Map<PlayerMirror, MirrorHealthSnapshot> = emptyMap(),
     playerSettings: PlayerSettingsState,
     savedProgress: PlaybackProgress?,
     showResumePrompt: Boolean,
@@ -171,6 +173,9 @@ fun PlayerScreen(
     onToggleWishlist: (CatalogMovie) -> Unit,
     onToggleFullscreen: (Boolean) -> Unit,
     onSelectMirror: (PlayerMirror) -> Unit,
+    onSwitchToNextMirror: () -> Unit = {},
+    onReportMirrorSuccess: (PlayerMirror, Long) -> Unit = { _, _ -> },
+    onReportMirrorFailure: (PlayerMirror) -> Unit = {},
     onSelectQuality: (VideoQuality) -> Unit,
     onSelectSpeed: (PlaybackSpeed) -> Unit,
     onSelectAudioPreset: (AudioTrackPreset) -> Unit,
@@ -191,6 +196,16 @@ fun PlayerScreen(
 
     val watchUrl = remember(movie.kpId, movie.mediaType, activeMirror) {
         movie.watchUrl(activeMirror)
+    }
+    val mirrorStartMs = remember(watchUrl, reloadNonce) { System.currentTimeMillis() }
+    var reportedMirrorLoad by remember(watchUrl, reloadNonce) { mutableStateOf(false) }
+    val activeMirrorBadge = remember(activeMirror, mirrorHealthMap) {
+        val snap = mirrorHealthMap[activeMirror]
+        if (snap != null && snap.ewmaLatencyMs > 0L) {
+            "${activeMirror.label} · ${snap.ewmaLatencyMs} мс"
+        } else {
+            activeMirror.label
+        }
     }
 
     var showLoadingVeil by remember(watchUrl, reloadNonce) { mutableStateOf(true) }
@@ -245,9 +260,21 @@ fun PlayerScreen(
                 loadingProgress = p.loadingProgress,
                 errorMessage = p.errorMessage,
                 pendingSeekSeconds = p.pendingSeekSeconds,
-                onLoadingVeilChanged = { showLoadingVeil = it },
+                onLoadingVeilChanged = { stillLoading ->
+                    showLoadingVeil = stillLoading
+                    if (!stillLoading && !reportedMirrorLoad && playerError == null) {
+                        reportedMirrorLoad = true
+                        onReportMirrorSuccess(activeMirror, System.currentTimeMillis() - mirrorStartMs)
+                    }
+                },
                 onProgressChanged = { loadingProgress = it },
-                onErrorChanged = { playerError = it },
+                onErrorChanged = { err ->
+                    playerError = err
+                    if (err != null && !reportedMirrorLoad) {
+                        reportedMirrorLoad = true
+                        onReportMirrorFailure(activeMirror)
+                    }
+                },
                 onRetry = { reloadNonce++ },
                 onDetectedTracksChanged = { latestDetectedTracksChanged(it) },
                 onPlaybackTimeReported = { pos, dur ->
@@ -687,6 +714,8 @@ fun PlayerScreen(
                         onToggleWishlist = { onToggleWishlist(movie) },
                         onOpenAddNote = { showAddNoteDialog = true },
                         onSendToPc = { onSendToPc(savedProgress?.positionSeconds ?: 0L) },
+                        mirrorBadgeLabel = activeMirrorBadge,
+                        onSwitchMirror = onSwitchToNextMirror,
                         onReload = { reloadNonce++ },
                         onFullscreen = { onToggleFullscreen(true) }
                     )
@@ -777,6 +806,8 @@ fun PlayerScreen(
                         onToggleWishlist = { onToggleWishlist(movie) },
                         onOpenAddNote = { showAddNoteDialog = true },
                         onSendToPc = { onSendToPc(savedProgress?.positionSeconds ?: 0L) },
+                        mirrorBadgeLabel = activeMirrorBadge,
+                        onSwitchMirror = onSwitchToNextMirror,
                         onReload = { reloadNonce++ },
                         onFullscreen = { onToggleFullscreen(true) }
                     )
@@ -1063,6 +1094,8 @@ private fun MovieDetailsSection(
     onToggleWishlist: () -> Unit,
     onOpenAddNote: () -> Unit = {},
     onSendToPc: () -> Unit = {},
+    mirrorBadgeLabel: String = "Сервер 1",
+    onSwitchMirror: () -> Unit = {},
     onReload: () -> Unit,
     onFullscreen: () -> Unit
 ) {
@@ -1220,6 +1253,13 @@ private fun MovieDetailsSection(
                 text = "На ПК",
                 leadingIcon = Icons.Rounded.CastConnected,
                 onClick = onSendToPc,
+                height = 40.dp
+            )
+
+            MauveSecondaryButton(
+                text = "$mirrorBadgeLabel ⇄",
+                leadingIcon = Icons.Rounded.SwapHoriz,
+                onClick = onSwitchMirror,
                 height = 40.dp
             )
 

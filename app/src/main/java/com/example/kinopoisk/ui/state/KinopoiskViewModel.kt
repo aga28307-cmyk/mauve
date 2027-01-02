@@ -22,6 +22,8 @@ import com.example.kinopoisk.data.HandoffClient
 import com.example.kinopoisk.data.HandoffConfig
 import com.example.kinopoisk.data.HandoffPayload
 import com.example.kinopoisk.data.LibraryBackupCodec
+import com.example.kinopoisk.data.MirrorHealthRanker
+import com.example.kinopoisk.data.MovieCollection
 import com.example.kinopoisk.data.MovieTimecodeNote
 import com.example.kinopoisk.data.PlaybackProgress
 import com.example.kinopoisk.data.PlaybackSpeed
@@ -115,6 +117,7 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
     private val appUpdateService = AppUpdateService()
     private val seriesNotesStore = SeriesAndNotesStore(application)
     private val handoffClient = HandoffClient()
+    private val mirrorHealthRanker = MirrorHealthRanker()
     private val watchedDateFormatter = DateTimeFormatter.ofPattern("d MMM", Locale.forLanguageTag("ru"))
 
     private val database = MauveDatabase.getInstance(application)
@@ -445,6 +448,8 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
                         ),
                         seriesProgressMap = seriesNotesStore.loadSeriesProgress(),
                         timecodeNotesMap = seriesNotesStore.loadTimecodeNotes(),
+                        collections = seriesNotesStore.loadCollections(),
+                        mirrorHealthMap = mirrorHealthRanker.snapshotMap(),
                         handoffConfig = seriesNotesStore.loadHandoffConfig()
                     )
                 }
@@ -470,6 +475,8 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
                         appUpdate = loaded.appUpdate,
                         seriesProgressMap = loaded.seriesProgressMap,
                         timecodeNotesMap = loaded.timecodeNotesMap,
+                        collections = loaded.collections,
+                        mirrorHealthMap = loaded.mirrorHealthMap,
                         handoffConfig = loaded.handoffConfig
                     )
                 }
@@ -1652,6 +1659,69 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     // ========================
+    // Custom Collections (#28) & Adaptive Mirror Health Ranker (#8)
+    // ========================
+
+    fun createCollection(name: String, emoji: String = "🎬", initialKpId: String? = null) {
+        val clean = name.trim()
+        if (clean.isEmpty()) return
+        val newCol = MovieCollection(
+            id = "col_${UUID.randomUUID()}",
+            name = clean.take(40),
+            emoji = emoji.ifBlank { "🎬" },
+            kpIds = listOfNotNull(initialKpId?.takeIf(String::isNotBlank))
+        )
+        _uiState.update { state ->
+            val updated = listOf(newCol) + state.collections
+            viewModelScope.launch(Dispatchers.IO) { seriesNotesStore.saveCollections(updated) }
+            state.copy(collections = updated)
+        }
+    }
+
+    fun deleteCollection(collectionId: String) {
+        _uiState.update { state ->
+            val updated = state.collections.filterNot { it.id == collectionId }
+            viewModelScope.launch(Dispatchers.IO) { seriesNotesStore.saveCollections(updated) }
+            state.copy(collections = updated)
+        }
+    }
+
+    fun toggleMovieInCollection(collectionId: String, kpId: String) {
+        if (kpId.isBlank()) return
+        _uiState.update { state ->
+            val updated = state.collections.map { col ->
+                if (col.id != collectionId) {
+                    col
+                } else {
+                    val nextIds = if (kpId in col.kpIds) {
+                        col.kpIds.filterNot { it == kpId }
+                    } else {
+                        listOf(kpId) + col.kpIds
+                    }
+                    col.copy(kpIds = nextIds)
+                }
+            }
+            viewModelScope.launch(Dispatchers.IO) { seriesNotesStore.saveCollections(updated) }
+            state.copy(collections = updated)
+        }
+    }
+
+    fun reportMirrorSuccess(mirror: PlayerMirror, latencyMs: Long) {
+        val map = mirrorHealthRanker.recordSuccess(mirror, latencyMs)
+        _uiState.update { it.copy(mirrorHealthMap = map) }
+    }
+
+    fun reportMirrorFailure(mirror: PlayerMirror) {
+        val map = mirrorHealthRanker.recordFailure(mirror)
+        _uiState.update { it.copy(mirrorHealthMap = map) }
+    }
+
+    fun switchToNextHealthyMirror() {
+        val next = mirrorHealthRanker.nextBestMirror(_uiState.value.activePlayerMirror)
+        selectPlayerMirror(next)
+    }
+
+    // ========================
     // Incognito Mode (#87) & Portable JSON/CSV Backup (#11)
     // ========================
 
@@ -1673,7 +1743,8 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
             wishlist = st.wishlistItems,
             progressMap = st.playbackProgressMap,
             seriesProgress = st.seriesProgressMap,
-            timecodeNotes = st.timecodeNotesMap
+            timecodeNotes = st.timecodeNotesMap,
+            collections = st.collections
         )
     }
 
@@ -1752,7 +1823,7 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
                         mergedCount += newTitles.size
                     }
                 }
-                if (backup.seriesProgress.isNotEmpty() || backup.timecodeNotes.isNotEmpty()) {
+                if (backup.seriesProgress.isNotEmpty() || backup.timecodeNotes.isNotEmpty() || backup.collections.isNotEmpty()) {
                     val mergedSeries = cur.seriesProgressMap.toMutableMap()
                     backup.seriesProgress.forEach { (kpId, incoming) ->
                         val ex = mergedSeries[kpId]
@@ -1772,12 +1843,26 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
                             mergedCount += added.size
                         }
                     }
+                    val mergedCols = cur.collections.toMutableList()
+                    val existingColIds = mergedCols.mapTo(HashSet()) { it.id }
+                    backup.collections.forEach { col ->
+                        if (col.id !in existingColIds) {
+                            mergedCols.add(col)
+                            existingColIds.add(col.id)
+                            mergedCount++
+                        }
+                    }
                     withContext(Dispatchers.IO) {
                         seriesNotesStore.saveSeriesProgress(mergedSeries)
                         seriesNotesStore.saveTimecodeNotes(mergedNotes)
+                        seriesNotesStore.saveCollections(mergedCols)
                     }
                     _uiState.update {
-                        it.copy(seriesProgressMap = mergedSeries, timecodeNotesMap = mergedNotes)
+                        it.copy(
+                            seriesProgressMap = mergedSeries,
+                            timecodeNotesMap = mergedNotes,
+                            collections = mergedCols
+                        )
                     }
                 }
                 triggerManualSync()

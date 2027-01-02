@@ -57,6 +57,49 @@ static void *kMVPlayerItemStatusContext = &kMVPlayerItemStatusContext;
     [btn addTarget:self action:@selector(sleepTimerButtonTapped:) forControlEvents:UIControlEventTouchUpInside];
     [self.contentOverlayView addSubview:btn];
     self.sleepTimerButton = btn;
+
+    // Quick -15s / +30s skip buttons next to Sleep Timer
+    UIButton *backBtn = [self makeOverlayPillButton:@"-15с"
+                                              frame:CGRectMake(self.contentOverlayView.bounds.size.width - 244.0, 56.0, 58.0, 32.0)
+                                             action:@selector(skipBack15Tapped)];
+    UIButton *fwdBtn = [self makeOverlayPillButton:@"+30с"
+                                             frame:CGRectMake(self.contentOverlayView.bounds.size.width - 180.0, 56.0, 58.0, 32.0)
+                                            action:@selector(skipForward30Tapped)];
+    [self.contentOverlayView addSubview:backBtn];
+    [self.contentOverlayView addSubview:fwdBtn];
+}
+
+- (UIButton *)makeOverlayPillButton:(NSString *)title frame:(CGRect)frame action:(SEL)action {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    b.frame = frame;
+    b.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleBottomMargin;
+    b.backgroundColor = [UIColor colorWithRed:0x16/255.0 green:0x0F/255.0 blue:0x13/255.0 alpha:0.62];
+    b.layer.cornerRadius = 16.0;
+    b.layer.borderWidth = 1.0;
+    b.layer.borderColor = [UIColor colorWithRed:0xC9/255.0 green:0xA6/255.0 blue:0xB6/255.0 alpha:0.45].CGColor;
+    [b setTitle:title forState:UIControlStateNormal];
+    [b setTitleColor:[UIColor colorWithRed:0xF2/255.0 green:0xEA/255.0 blue:0xEE/255.0 alpha:0.90] forState:UIControlStateNormal];
+    b.titleLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightMedium];
+    [b addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return b;
+}
+
+- (void)seekByDeltaSeconds:(double)delta {
+    if (!self.player) return;
+    double cur = CMTimeGetSeconds(self.player.currentTime);
+    if (!isfinite(cur) || cur < 0.0) cur = 0.0;
+    double target = MAX(0.0, cur + delta);
+    [self.player seekToTime:CMTimeMakeWithSeconds(target, 600)
+            toleranceBefore:CMTimeMakeWithSeconds(1.0, 600)
+             toleranceAfter:CMTimeMakeWithSeconds(1.0, 600)];
+}
+
+- (void)skipBack15Tapped {
+    [self seekByDeltaSeconds:-15.0];
+}
+
+- (void)skipForward30Tapped {
+    [self seekByDeltaSeconds:30.0];
 }
 
 - (void)sleepTimerButtonTapped:(UIButton *)sender {

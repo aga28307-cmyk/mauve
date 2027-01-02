@@ -117,10 +117,48 @@ class SeriesAndNotesStore(context: Context) {
             .apply()
     }
 
+    fun loadCollections(): List<MovieCollection> {
+        val raw = prefs.getString(KEY_COLLECTIONS, null) ?: return emptyList()
+        return runCatching {
+            val list = listAdapter.fromJson(raw) ?: return emptyList()
+            list.mapNotNull { entry ->
+                val id = (entry["id"] as? String)?.trim()?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+                val name = (entry["name"] as? String)?.trim()?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+                val emoji = (entry["emoji"] as? String)?.trim()?.takeIf(String::isNotBlank) ?: "🎬"
+                val kpIds = (entry["kpIds"] as? List<*>)
+                    ?.mapNotNull { (it as? String)?.trim()?.takeIf(String::isNotBlank) }
+                    ?.distinct()
+                    .orEmpty()
+                val createdAt = (entry["createdAtEpochMs"] as? Number)?.toLong() ?: System.currentTimeMillis()
+                MovieCollection(
+                    id = id,
+                    name = name,
+                    emoji = emoji,
+                    kpIds = kpIds,
+                    createdAtEpochMs = createdAt
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveCollections(collections: List<MovieCollection>) {
+        val serialized = collections.map { col ->
+            mapOf<String, Any?>(
+                "id" to col.id,
+                "name" to col.name,
+                "emoji" to col.emoji,
+                "kpIds" to col.kpIds.distinct(),
+                "createdAtEpochMs" to col.createdAtEpochMs
+            )
+        }
+        prefs.edit().putString(KEY_COLLECTIONS, listAdapter.toJson(serialized)).apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "mauve_series_notes_v1"
         private const val KEY_SERIES_PROGRESS = "series_progress_json"
         private const val KEY_TIMECODE_NOTES = "timecode_notes_json"
+        private const val KEY_COLLECTIONS = "collections_json"
         private const val KEY_HANDOFF_HOST = "handoff_pc_host"
         private const val KEY_HANDOFF_PIN = "handoff_pc_pin"
     }
