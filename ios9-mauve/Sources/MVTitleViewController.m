@@ -409,6 +409,7 @@
         [buttons addObject:[self makeButtonWithTitle:sBtnTitle primary:NO target:self action:@selector(pickSeasonTapped:)]];
     }
 
+    [buttons addObject:[self makeButtonWithTitle:@"На ПК" primary:NO target:self action:@selector(sendToPcTapped)]];
     [buttons addObject:[self makeButtonWithTitle:@"Обновить" primary:NO target:self action:@selector(refreshTapped)]];
 
     cy = [self layoutButtonFlow:buttons inContainer:ctrlCard startY:cy maxWidth:innerW leftX:innerPad];
@@ -420,10 +421,11 @@
     if (isSeriesReady) {
         UILabel *epHdr = [[UILabel alloc] initWithFrame:CGRectMake(pad + 4.0, totalH, contentW - 8.0, 26.0)];
         MVSeason *curSeason = [self currentSeasonObject];
-        epHdr.text = [NSString stringWithFormat:@"Сезон %ld — серии (%lu)",
-                      (long)curSeason.season, (unsigned long)curSeason.episodes.count];
+        NSInteger watchedCnt = [[MVStore shared] watchedCountForKpId:self.movie.kpId season:curSeason.season];
+        epHdr.text = [NSString stringWithFormat:@"Сезон %ld — просмотрено %ld из %lu (свайп для отметки)",
+                      (long)curSeason.season, (long)watchedCnt, (unsigned long)curSeason.episodes.count];
         epHdr.textColor = [UIColor colorWithRed:0xF2/255.0 green:0xEA/255.0 blue:0xEE/255.0 alpha:1.0];
-        epHdr.font = [UIFont boldSystemFontOfSize:17.0];
+        epHdr.font = [UIFont boldSystemFontOfSize:16.0];
         [header addSubview:epHdr];
         totalH = CGRectGetMaxY(epHdr.frame) + 8.0;
     }
@@ -441,6 +443,112 @@
 
 - (void)refreshTapped {
     [self loadSourcesRefresh:YES];
+}
+
+- (void)sendToPcTapped {
+    NSString *savedHost = [[MVStore shared] handoffHost];
+    NSString *savedPin = [[MVStore shared] handoffPin];
+    if (savedHost.length == 0 || savedPin.length == 0) {
+        [self promptHandoffConfigAndSend:YES];
+        return;
+    }
+    [self pushMovieToPcHost:savedHost pin:savedPin];
+}
+
+- (void)promptHandoffConfigAndSend:(BOOL)sendAfter {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Handoff на Mauve PC"
+                                                                message:@"Введите IP компьютера (из Mauve PC → Handoff) и 6-значный PIN:"
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"192.168.1.15:4177";
+        tf.text = [[MVStore shared] handoffHost];
+        tf.keyboardType = UIKeyboardTypeNumbersAndPunctuation;
+    }];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"6-значный PIN";
+        tf.text = [[MVStore shared] handoffPin];
+        tf.keyboardType = UIKeyboardTypeNumberPad;
+    }];
+    __weak typeof(self) weakSelf = self;
+    [ac addAction:[UIAlertAction actionWithTitle:@"Отправить" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        (void)a;
+        NSString *h = [ac.textFields[0].text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        NSString *p = [ac.textFields[1].text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        [[MVStore shared] setHandoffHost:h];
+        [[MVStore shared] setHandoffPin:p];
+        if (sendAfter && h.length > 0 && p.length > 0) {
+            [weakSelf pushMovieToPcHost:h pin:p];
+        }
+    }]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Отмена" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)pushMovieToPcHost:(NSString *)rawHost pin:(NSString *)pin {
+    NSString *host = [rawHost stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (![host hasPrefix:@"http://"] && ![host hasPrefix:@"https://"]) {
+        if ([host rangeOfString:@":"].location == NSNotFound) {
+            host = [host stringByAppendingString:@":4177"];
+        }
+        host = [@"http://" stringByAppendingString:host];
+    }
+    while ([host hasSuffix:@"/"]) host = [host substringToIndex:host.length - 1];
+    NSURL *url = [NSURL URLWithString:[host stringByAppendingString:@"/api/handoff/push"]];
+    if (!url) {
+        [self showHandoffAlert:@"Некорректный адрес ПК" allowEdit:YES];
+        return;
+    }
+
+    MVProgress *prog = [self.movie isSeries]
+        ? [[MVStore shared] latestSeriesProgressForKpId:self.movie.kpId]
+        : [[MVStore shared] progressForKpId:self.movie.kpId season:0 episode:@"0"];
+    NSDictionary *body = @{
+        @"kpId": self.movie.kpId ?: @"",
+        @"title": self.movie.title ?: @"Фильм",
+        @"mediaType": [self.movie isSeries] ? @"SERIES" : @"FILM",
+        @"positionSeconds": @((long)MAX(0.0, prog ? prog.position : 0.0)),
+        @"posterUrl": self.movie.posterUrl ?: @"",
+        @"fromDevice": @"iPad (iOS 9)"
+    };
+    NSData *jsonData = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
+    req.HTTPMethod = @"POST";
+    req.timeoutInterval = 6.0;
+    [req setValue:@"application/json; charset=utf-8" forHTTPHeaderField:@"Content-Type"];
+    [req setValue:pin forHTTPHeaderField:@"X-Mauve-Pin"];
+    req.HTTPBody = jsonData;
+
+    __weak typeof(self) weakSelf = self;
+    [[[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+        (void)data;
+        NSInteger code = [resp isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!weakSelf) return;
+            if (err || code < 200 || code >= 300) {
+                NSString *msg = (code == 401 || code == 403)
+                    ? @"Неверный PIN-код сопряжения"
+                    : @"Не удалось отправить на ПК. Проверьте Wi-Fi и адрес.";
+                [weakSelf showHandoffAlert:msg allowEdit:YES];
+            } else {
+                [weakSelf showHandoffAlert:[NSString stringWithFormat:@"Отправлено на ПК: «%@»", weakSelf.movie.title] allowEdit:NO];
+            }
+        });
+    }] resume];
+}
+
+- (void)showHandoffAlert:(NSString *)msg allowEdit:(BOOL)allowEdit {
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Handoff"
+                                                                message:msg
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    __weak typeof(self) weakSelf = self;
+    if (allowEdit) {
+        [ac addAction:[UIAlertAction actionWithTitle:@"Настроить IP/PIN" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            (void)a;
+            [weakSelf promptHandoffConfigAndSend:YES];
+        }]];
+    }
+    [ac addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:ac animated:YES completion:nil];
 }
 
 - (NSInteger)resolvePreferredAudioIndexForNames:(NSArray<NSString *> *)audioNames {
@@ -666,6 +774,36 @@
     MVProgress *prog = [[MVStore shared] progressForKpId:self.movie.kpId season:s.season episode:ep.episode];
     double resume = (prog && !prog.watched && prog.position > 10.0) ? prog.position : 0.0;
     [self presentPlayerWithSeason:s.season episode:ep.episode rawHls:ep.rawHls resumeSec:resume];
+}
+
+- (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)indexPath {
+    (void)tableView;
+    (void)indexPath;
+    return [self.sources.kind isEqualToString:@"series"];
+}
+
+- (NSArray<UITableViewRowAction *> *)tableView:(UITableView *)tableView editActionsForRowAtIndexPath:(NSIndexPath *)indexPath {
+    (void)tableView;
+    MVSeason *s = [self currentSeasonObject];
+    if (!s || (NSUInteger)indexPath.row >= s.episodes.count) return @[];
+    MVEpisode *ep = s.episodes[(NSUInteger)indexPath.row];
+    MVProgress *prog = [[MVStore shared] progressForKpId:self.movie.kpId season:s.season episode:ep.episode];
+    BOOL isWatched = (prog && prog.watched);
+    NSString *title = isWatched ? @"Не просмотрено" : @"✓ Просмотрено";
+    __weak typeof(self) weakSelf = self;
+    UITableViewRowAction *toggle = [UITableViewRowAction rowActionWithStyle:UITableViewRowActionStyleNormal
+                                                                      title:title
+                                                                    handler:^(UITableViewRowAction *action, NSIndexPath *ip) {
+        (void)action;
+        (void)ip;
+        [[MVStore shared] toggleEpisodeWatchedForKpId:weakSelf.movie.kpId season:s.season episode:ep.episode];
+        [weakSelf rebuildHeader];
+        [weakSelf.tableView reloadData];
+    }];
+    toggle.backgroundColor = isWatched
+        ? [UIColor colorWithRed:0x5A/255.0 green:0x46/255.0 blue:0x52/255.0 alpha:1.0]
+        : [UIColor colorWithRed:0x4B/255.0 green:0x8B/255.0 blue:0x66/255.0 alpha:1.0];
+    return @[toggle];
 }
 
 @end

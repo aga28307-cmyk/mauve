@@ -1,22 +1,22 @@
 {
   "publishedAt": "2027-01-02",
-  "releaseNotes": "Android: системный Picture-in-Picture (авто-PiP при сворачивании плеера), deep links mauve://, приём ссылок через Share Sheet, динамические ярлыки «Продолжить», сквозной режим Инкогнито (с FLAG_SECURE и очисткой кук) и портативный бэкап библиотеки JSON/CSV. Windows PC: режим «Поверх всех окон» (Always-on-Top PiP), запуск потока во внешнем MPV / VLC, Инкогнито и JSON/CSV-бэкап. iPad (iOS 9): ночной таймер сна с плавным 15-секундным затуханием звука и немодальный баннер автоперехода на следующую серию.",
+  "releaseNotes": "Диалоговый KinoAI (многошаговый чат с уточнениями «покороче»/«без ужасов», режим «Кино на двоих» и поиск «По забытому сюжету»), посерийный трекер сериалов SxxExx, личные таймкод-заметки со спойлер-шторкой и бесшовный Handoff по Wi-Fi (с 6-значным PIN) между Android, Windows PC и iPad (iOS 9).",
   "mandatory": false,
   "android": {
-    "versionName": "1.7.0",
-    "versionCode": 22,
-    "downloadUrl": "https://github.com/aga28307-cmyk/mauve/releases/download/v1.7.0/mauve-1.7.0-release.apk",
-    "fileSizeBytes": 8451110,
-    "sha256": "5194135b4ad2c6b07a576ce97fe7570e0cdbec3716211d7e674c473b6f4f25ab",
-    "releaseNotes": "Системный Picture-in-Picture (автопереход в мини-окно при сворачивании и кнопка PiP в плеере), поддержка ссылок mauve:// и Android Share Sheet («Поделиться в Mauve»), динамические App Shortcuts «Продолжить» на иконке приложения, сквозной режим Инкогнито (без истории/таймкодов + FLAG_SECURE + очистка кук плеера) и портативный экспорт/импорт медиатеки в JSON и CSV.",
+    "versionName": "1.8.0",
+    "versionCode": 23,
+    "downloadUrl": "https://github.com/aga28307-cmyk/mauve/releases/download/v1.8.0/mauve-1.8.0-release.apk",
+    "fileSizeBytes": 8585511,
+    "sha256": "4a6d30e8cbdd57f06984ce39a47761675aee30bc158012b2146980cdcaff15be",
+    "releaseNotes": "Диалоговый KinoAI (многошаговые уточнения, «Кино на двоих» под два разных вкуса, угадывание фильма «По сюжету»), посерийный трекер сериалов SxxExx на карточке, личные таймкод-заметки со спойлер-шторкой и переходом к минуте в плеере, а также Wi-Fi Handoff с Mauve PC («На ПК» и «Подхватить с ПК» по PIN).",
     "mandatory": false
   },
   "windows": {
-    "versionName": "1.7.0",
-    "downloadUrl": "https://github.com/aga28307-cmyk/mauve/releases/download/v1.7.0/Mauve-Setup-1.7.0.exe",
-    "fileSizeBytes": 30076786,
-    "sha256": "d8754df7adca42f388b6f112785c0ebd1c6966d23d341c473b1a6a0c79bb0bef",
-    "releaseNotes": "Режим окна «Поверх всех окон» (Always-on-Top PiP) через нативный мост MauveHost, безопасный запуск видеопотока во внешнем MPV / VLC плеере (/api/player/external), режим Инкогнито и кросс-платформенный JSON/CSV экспорт и импорт медиатеки (совместим с Android).",
+    "versionName": "1.8.0",
+    "downloadUrl": "https://github.com/aga28307-cmyk/mauve/releases/download/v1.8.0/Mauve-Setup-1.8.0.exe",
+    "fileSizeBytes": 30081790,
+    "sha256": "3278792145dffdda4045054a4da3d44077a2d044146da6cab7d970253428b232",
+    "releaseNotes": "Безопасный Wi-Fi Handoff (изолированный LAN-канал с 6-значным PIN для мгновенной передачи фильма с Android и iPad на ПК), посерийный трекер сериалов SxxExx, личные таймкод-заметки со спойлер-шторкой и обновлённый JSON-бэкап v2 (совместим с Android).",
     "mandatory": false
   }
 }

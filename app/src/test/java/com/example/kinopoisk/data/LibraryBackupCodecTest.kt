@@ -32,7 +32,7 @@ class LibraryBackupCodecTest {
         )
 
         val parsed = LibraryBackupCodec.decodeJson(json).getOrThrow()
-        assertEquals(1, parsed.schemaVersion)
+        assertEquals(2, parsed.schemaVersion)
         assertEquals(1, parsed.favorites.size)
         assertEquals("258687", parsed.favorites.first().kpId)
         assertEquals(10, parsed.userRatings["258687"])

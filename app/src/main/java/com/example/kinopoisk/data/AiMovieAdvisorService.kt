@@ -27,6 +27,31 @@ class AiMovieAdvisorService(
         geminiApiKey: String,
         watchedMovies: List<CatalogMovie>,
         likedMovies: List<CatalogMovie>
+    ): AiAdvisorResult = recommendConversational(
+        prompt = prompt,
+        mode = AiAdvisorMode.CHAT,
+        history = emptyList(),
+        excludedIds = emptySet(),
+        model = model,
+        geminiApiKey = geminiApiKey,
+        watchedMovies = watchedMovies,
+        likedMovies = likedMovies
+    )
+
+    /**
+     * Multi-turn conversational KinoAI (#18 / #35):
+     * supports follow-up refinements ("покороче", "без ужасов", "ещё варианты"),
+     * "Кино на двоих" (two tastes intersection), and "По забытому сюжету" (scene/plot recall).
+     */
+    suspend fun recommendConversational(
+        prompt: String,
+        mode: AiAdvisorMode = AiAdvisorMode.CHAT,
+        history: List<AiChatTurn> = emptyList(),
+        excludedIds: Set<String> = emptySet(),
+        model: AiModelOption = AiModelOption.BUILT_IN_SEMANTIC,
+        geminiApiKey: String = "",
+        watchedMovies: List<CatalogMovie> = emptyList(),
+        likedMovies: List<CatalogMovie> = emptyList()
     ): AiAdvisorResult = withContext(Dispatchers.IO) {
         val cleanPrompt = prompt.trim()
         if (cleanPrompt.isEmpty()) {
@@ -37,10 +62,15 @@ class AiMovieAdvisorService(
             )
         }
 
+        val effectivePrompt = buildEffectivePrompt(cleanPrompt, mode, history)
+
         if (model == AiModelOption.GEMINI_FLASH && geminiApiKey.isNotBlank()) {
             val cloudResult = runCatching {
                 requestGeminiRecommendations(
                     prompt = cleanPrompt,
+                    mode = mode,
+                    history = history,
+                    excludedIds = excludedIds,
                     apiKey = geminiApiKey.trim(),
                     watchedMovies = watchedMovies,
                     likedMovies = likedMovies
@@ -58,11 +88,192 @@ class AiMovieAdvisorService(
             ""
         }
 
-        recommendWithSemanticEngine(
-            prompt = cleanPrompt,
-            watchedMovies = watchedMovies,
-            likedMovies = likedMovies,
-            labelSuffix = fallbackNote
+        when (mode) {
+            AiAdvisorMode.MOVIE_FOR_TWO -> recommendMovieForTwo(
+                prompt = effectivePrompt,
+                excludedIds = excludedIds,
+                watchedMovies = watchedMovies,
+                likedMovies = likedMovies,
+                labelSuffix = fallbackNote
+            )
+            AiAdvisorMode.FORGOTTEN_PLOT -> recommendByForgottenPlot(
+                prompt = cleanPrompt,
+                excludedIds = excludedIds,
+                watchedMovies = watchedMovies,
+                labelSuffix = fallbackNote
+            )
+            AiAdvisorMode.CHAT -> recommendWithSemanticEngine(
+                prompt = effectivePrompt,
+                watchedMovies = watchedMovies,
+                likedMovies = likedMovies,
+                excludedIds = excludedIds,
+                labelSuffix = fallbackNote
+            )
+        }
+    }
+
+    private fun buildEffectivePrompt(
+        prompt: String,
+        mode: AiAdvisorMode,
+        history: List<AiChatTurn>
+    ): String {
+        if (mode != AiAdvisorMode.CHAT || history.isEmpty()) return prompt
+        val previousUserPrompts = history.filter { it.isUser }.takeLast(3).map { it.text.trim() }
+        return if (previousUserPrompts.isEmpty()) {
+            prompt
+        } else {
+            (previousUserPrompts + prompt).joinToString(" | ")
+        }
+    }
+
+    internal suspend fun recommendMovieForTwo(
+        prompt: String,
+        excludedIds: Set<String> = emptySet(),
+        watchedMovies: List<CatalogMovie> = emptyList(),
+        likedMovies: List<CatalogMovie> = emptyList(),
+        labelSuffix: String = ""
+    ): AiAdvisorResult {
+        val parts = prompt.split(Regex("\\s*(?:\\+|/|\\bпротив\\b|\\bvs\\b|\\bи\\b)\\s*", RegexOption.IGNORE_CASE))
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+        val tasteA = parts.getOrNull(0) ?: prompt
+        val tasteB = parts.getOrNull(1) ?: ""
+
+        if (tasteB.isBlank()) {
+            return recommendWithSemanticEngine(
+                prompt = prompt,
+                watchedMovies = watchedMovies,
+                likedMovies = likedMovies,
+                excludedIds = excludedIds,
+                labelSuffix = labelSuffix
+            )
+        }
+
+        val lowerA = tasteA.lowercase()
+        val lowerB = tasteB.lowercase()
+        val conceptsA = SEMANTIC_CONCEPTS.filter { c -> c.triggers.any { lowerA.contains(it) } }
+        val conceptsB = SEMANTIC_CONCEPTS.filter { c -> c.triggers.any { lowerB.contains(it) } }
+        val genresA = conceptsA.flatMap { it.genres }.toSet()
+        val genresB = conceptsB.flatMap { it.genres }.toSet()
+        val wordsA = lowerA.split(Regex("[^a-zа-яё0-9]+")).filter { it.length >= 3 && it !in STOP_WORDS }
+        val wordsB = lowerB.split(Regex("[^a-zа-яё0-9]+")).filter { it.length >= 3 && it !in STOP_WORDS }
+        val watchedIds = watchedMovies.mapTo(HashSet()) { it.kpId }
+
+        val scored = catalogRepository.getAllCuratedMovies()
+            .filterNot { it.kpId in excludedIds }
+            .map { movie ->
+                val searchable = "${movie.title} ${movie.originalTitle} ${movie.synopsis} ${movie.genres.joinToString(" ")}".lowercase()
+                var scoreA = 0.0
+                var scoreB = 0.0
+                if (movie.kpId in conceptsA.flatMap { it.boostIds }) scoreA += 28.0
+                if (movie.kpId in conceptsB.flatMap { it.boostIds }) scoreB += 28.0
+                scoreA += movie.genres.count { g -> genresA.any { it.equals(g, true) } } * 18.0
+                scoreB += movie.genres.count { g -> genresB.any { it.equals(g, true) } } * 18.0
+                scoreA += wordsA.count { searchable.contains(it) } * 12.0
+                scoreB += wordsB.count { searchable.contains(it) } * 12.0
+
+                // Strong intersection bonus when BOTH viewers get what they want
+                val bothMatched = scoreA > 0.0 && scoreB > 0.0
+                val intersectionBonus = if (bothMatched) 34.0 + minOf(scoreA, scoreB) * 0.6 else 0.0
+                var total = scoreA + scoreB + intersectionBonus + (movie.ratingKp - 7.0).coerceAtLeast(0.0) * 4.0
+                if (movie.kpId in watchedIds) total -= 20.0
+
+                val matchPct = (70 + total * 0.25).roundToInt().coerceIn(74, 98)
+                val reason = if (bothMatched) {
+                    "Компромисс для двоих: «${tasteA.take(18)}» + «${tasteB.take(18)}»"
+                } else if (scoreA >= scoreB) {
+                    "Ближе к «${tasteA.take(22)}» • ${movie.genres.take(2).joinToString(" · ")}"
+                } else {
+                    "Ближе к «${tasteB.take(22)}» • ${movie.genres.take(2).joinToString(" · ")}"
+                }
+                Triple(movie, total, RecommendedMovie(movie, matchPct, reason))
+            }
+            .sortedByDescending { it.second }
+            .take(6)
+            .map { it.third }
+
+        return AiAdvisorResult(
+            summary = "Кино на двоих: подобрал фильмы на стыке «$tasteA» и «$tasteB», чтобы понравилось обоим.",
+            recommendations = scored,
+            usedModelLabel = "${AiModelOption.BUILT_IN_SEMANTIC.title} · На двоих$labelSuffix"
+        )
+    }
+
+    internal suspend fun recommendByForgottenPlot(
+        prompt: String,
+        excludedIds: Set<String> = emptySet(),
+        watchedMovies: List<CatalogMovie> = emptyList(),
+        labelSuffix: String = ""
+    ): AiAdvisorResult {
+        val lower = prompt.lowercase()
+        val watchedBoostIds = watchedMovies.mapTo(HashSet()) { it.kpId }
+        val keywords = lower.split(Regex("[^a-zа-яё0-9]+"))
+            .filter { it.length >= 4 && it !in STOP_WORDS && it !in PLOT_NOISE_WORDS }
+            .distinct()
+
+        val scoredLocal = catalogRepository.getAllCuratedMovies()
+            .filterNot { it.kpId in excludedIds }
+            .map { movie ->
+                val searchable = "${movie.title} ${movie.originalTitle} ${movie.synopsis} ${movie.genres.joinToString(" ")} ${movie.cast.joinToString(" ") { it.name }}".lowercase()
+                var hits = 0
+                val matchedTokens = mutableListOf<String>()
+                for (kw in keywords) {
+                    val stem = kw.take(minOf(kw.length, 5))
+                    if (searchable.contains(kw) || (stem.length >= 4 && searchable.contains(stem))) {
+                        hits++
+                        if (matchedTokens.size < 3) matchedTokens.add(kw)
+                    }
+                }
+                val watchedBonus = if (movie.kpId in watchedBoostIds) 4.0 else 0.0
+                val score = hits * 20.0 + watchedBonus + (movie.ratingKp - 7.0).coerceAtLeast(0.0) * 2.0
+                val pct = (65 + hits * 11).coerceIn(70, 97)
+                val reason = if (matchedTokens.isNotEmpty()) {
+                    "Совпадение по сюжету: ${matchedTokens.joinToString(", ")}"
+                } else {
+                    "Похожая атмосфера и сюжет"
+                }
+                Triple(movie, score, RecommendedMovie(movie, pct, reason))
+            }
+            .filter { it.second > 12.0 }
+            .sortedByDescending { it.second }
+            .take(4)
+            .map { it.third }
+            .toMutableList()
+
+        val seenIds = (scoredLocal.map { it.movie.kpId } + excludedIds).toMutableSet()
+        val searchQueries = buildList {
+            Regex("[«\"]([^»\"]{2,40})[»\"]").findAll(prompt).forEach { add(it.groupValues[1].trim()) }
+            if (keywords.size >= 2) add(keywords.take(2).joinToString(" "))
+            if (keywords.isNotEmpty()) add(keywords.first())
+        }.distinct().take(2)
+
+        for (q in searchQueries) {
+            val onlineHits = catalogRepository.searchOnline(q)
+            for (hit in onlineHits) {
+                if (seenIds.add(hit.kpId)) {
+                    scoredLocal.add(
+                        RecommendedMovie(
+                            movie = hit,
+                            matchPercent = if (hit.ratingKp >= 7.8) 88 else 81,
+                            reason = "Найдено по описанию «$q»"
+                        )
+                    )
+                    if (scoredLocal.size >= 6) break
+                }
+            }
+            if (scoredLocal.size >= 6) break
+        }
+
+        val summary = if (scoredLocal.isNotEmpty()) {
+            "Похоже, вы ищете один из этих фильмов. Если не угадал — добавьте деталь про актёра, год или концовку."
+        } else {
+            "Не нашёл точного совпадения в локальной базе — уточните жанр, актёра или подключите Gemini 2.5 Flash для глубокого поиска по сюжету."
+        }
+
+        return AiAdvisorResult(
+            summary = summary,
+            recommendations = scoredLocal.take(6),
+            usedModelLabel = "${AiModelOption.BUILT_IN_SEMANTIC.title} · По сюжету$labelSuffix"
         )
     }
 
@@ -70,6 +281,7 @@ class AiMovieAdvisorService(
         prompt: String,
         watchedMovies: List<CatalogMovie>,
         likedMovies: List<CatalogMovie>,
+        excludedIds: Set<String> = emptySet(),
         labelSuffix: String = ""
     ): AiAdvisorResult {
         val lower = prompt.lowercase()
@@ -80,6 +292,8 @@ class AiMovieAdvisorService(
         val wantsFilm = FILM_HINTS.any { lower.contains(it) }
         val wantsFresh = FRESH_HINTS.any { lower.contains(it) }
         val wantsClassic = CLASSIC_HINTS.any { lower.contains(it) }
+        val wantsShorter = SHORTER_HINTS.any { lower.contains(it) }
+        val avoidHorror = NO_HORROR_HINTS.any { lower.contains(it) }
 
         val matchedConcepts = SEMANTIC_CONCEPTS.filter { concept ->
             concept.triggers.any { trigger -> lower.contains(trigger) }
@@ -90,76 +304,91 @@ class AiMovieAdvisorService(
         val conceptLabels = matchedConcepts.map { it.label }.distinct().take(3)
 
         // Score internal catalog semantically
-        val scoredCurated = catalogRepository.getAllCuratedMovies().map { movie ->
-            var score = 0.0
-            val reasons = mutableListOf<String>()
-
-            if (movie.kpId in preferredIds) {
-                score += 36.0
+        val scoredCurated = catalogRepository.getAllCuratedMovies()
+            .filterNot { it.kpId in excludedIds }
+            .filterNot { movie ->
+                avoidHorror && movie.genres.any { it.contains("ужас", ignoreCase = true) || it.contains("хоррор", ignoreCase = true) }
             }
+            .map { movie ->
+                var score = 0.0
+                val reasons = mutableListOf<String>()
 
-            val matchedGenres = movie.genres.filter { g ->
-                targetGenres.any { tg -> g.equals(tg, ignoreCase = true) }
-            }
-            if (matchedGenres.isNotEmpty()) {
-                score += matchedGenres.size * 18.0
-                reasons.add(matchedGenres.take(2).joinToString(", "))
-            }
-
-            // Direct lexical overlap with title, original title, or synopsis
-            val searchable = "${movie.title} ${movie.originalTitle} ${movie.synopsis} ${movie.genres.joinToString(" ")}".lowercase()
-            val promptWords = lower.split(Regex("[^a-zа-яё0-9]+"))
-                .filter { it.length >= 4 && it !in STOP_WORDS }
-            val lexicalHits = promptWords.count { searchable.contains(it) }
-            if (lexicalHits > 0) {
-                score += lexicalHits * 12.0
-            }
-
-            if (wantsSeries && movie.mediaType == MediaType.SERIES) {
-                score += 22.0
-                reasons.add("сериал")
-            } else if (wantsFilm && movie.mediaType == MediaType.FILM) {
-                score += 14.0
-            }
-
-            if (wantsFresh && movie.year >= 2020) {
-                score += 18.0
-                reasons.add("свежий релиз ${movie.year}")
-            } else if (wantsClassic && movie.year in 1990..2012) {
-                score += 16.0
-                reasons.add("классика ${movie.year}")
-            }
-
-            // Subtle boost for user's liked genres, penalty for already watched
-            if (movie.genres.any { it.lowercase() in likedGenres }) {
-                score += 6.0
-            }
-            if (movie.kpId in watchedIds) {
-                score -= 22.0
-            }
-
-            score += (movie.ratingKp - 7.0).coerceAtLeast(0.0) * 4.5
-
-            val matchPct = (68 + score * 0.34).roundToInt().coerceIn(72, 98)
-            val reasonText = buildString {
-                if (conceptLabels.isNotEmpty()) {
-                    append(conceptLabels.first())
-                } else if (reasons.isNotEmpty()) {
-                    append("Подходит под запрос")
-                } else {
-                    append("Сильный выбор по рейтингу")
+                if (movie.kpId in preferredIds) {
+                    score += 36.0
                 }
-                if (reasons.isNotEmpty()) {
-                    append(" • ")
-                    append(reasons.distinct().take(2).joinToString(" · "))
-                }
-            }
 
-            Triple(movie, score, RecommendedMovie(movie, matchPct, reasonText))
-        }.sortedByDescending { it.second }
+                val matchedGenres = movie.genres.filter { g ->
+                    targetGenres.any { tg -> g.equals(tg, ignoreCase = true) }
+                }
+                if (matchedGenres.isNotEmpty()) {
+                    score += matchedGenres.size * 18.0
+                    reasons.add(matchedGenres.take(2).joinToString(", "))
+                }
+
+                // Direct lexical overlap with title, original title, or synopsis
+                val searchable = "${movie.title} ${movie.originalTitle} ${movie.synopsis} ${movie.genres.joinToString(" ")}".lowercase()
+                val promptWords = lower.split(Regex("[^a-zа-яё0-9]+"))
+                    .filter { it.length >= 4 && it !in STOP_WORDS }
+                val lexicalHits = promptWords.count { searchable.contains(it) }
+                if (lexicalHits > 0) {
+                    score += lexicalHits * 12.0
+                }
+
+                if (wantsSeries && movie.mediaType == MediaType.SERIES) {
+                    score += 22.0
+                    reasons.add("сериал")
+                } else if (wantsFilm && movie.mediaType == MediaType.FILM) {
+                    score += 14.0
+                }
+
+                if (wantsShorter) {
+                    val mins = parseDurationMinutes(movie.duration)
+                    if (mins in 1..125) {
+                        score += 20.0
+                        reasons.add("до 2 часов")
+                    } else if (mins > 145) {
+                        score -= 18.0
+                    }
+                }
+
+                if (wantsFresh && movie.year >= 2020) {
+                    score += 18.0
+                    reasons.add("свежий релиз ${movie.year}")
+                } else if (wantsClassic && movie.year in 1990..2012) {
+                    score += 16.0
+                    reasons.add("классика ${movie.year}")
+                }
+
+                // Subtle boost for user's liked genres, penalty for already watched
+                if (movie.genres.any { it.lowercase() in likedGenres }) {
+                    score += 6.0
+                }
+                if (movie.kpId in watchedIds) {
+                    score -= 22.0
+                }
+
+                score += (movie.ratingKp - 7.0).coerceAtLeast(0.0) * 4.5
+
+                val matchPct = (68 + score * 0.34).roundToInt().coerceIn(72, 98)
+                val reasonText = buildString {
+                    if (conceptLabels.isNotEmpty()) {
+                        append(conceptLabels.first())
+                    } else if (reasons.isNotEmpty()) {
+                        append("Подходит под запрос")
+                    } else {
+                        append("Сильный выбор по рейтингу")
+                    }
+                    if (reasons.isNotEmpty()) {
+                        append(" • ")
+                        append(reasons.distinct().take(2).joinToString(" · "))
+                    }
+                }
+
+                Triple(movie, score, RecommendedMovie(movie, matchPct, reasonText))
+            }.sortedByDescending { it.second }
 
         val topCurated = scoredCurated.take(5).map { it.third }.toMutableList()
-        val seenIds = topCurated.map { it.movie.kpId }.toMutableSet()
+        val seenIds = (topCurated.map { it.movie.kpId } + excludedIds).toMutableSet()
 
         // Also run a targeted online Kinopoisk suggest search for extra real discoveries
         val onlineQueries = buildOnlineSearchQueries(prompt, matchedConcepts)
@@ -205,19 +434,33 @@ class AiMovieAdvisorService(
 
     private suspend fun requestGeminiRecommendations(
         prompt: String,
+        mode: AiAdvisorMode = AiAdvisorMode.CHAT,
+        history: List<AiChatTurn> = emptyList(),
+        excludedIds: Set<String> = emptySet(),
         apiKey: String,
         watchedMovies: List<CatalogMovie>,
         likedMovies: List<CatalogMovie>
     ): AiAdvisorResult? {
         val likedText = likedMovies.take(6).joinToString(", ") { it.title }.ifBlank { "пока нет" }
         val watchedText = watchedMovies.take(10).joinToString(", ") { it.title }.ifBlank { "пока нет" }
+        val historyContext = history.takeLast(6).joinToString("\n") { turn ->
+            val role = if (turn.isUser) "Пользователь" else "Ассистент"
+            val titles = turn.result?.recommendations?.joinToString(", ") { it.movie.title }.orEmpty()
+            if (titles.isNotBlank()) "$role: ${turn.text} [Предложено: $titles]" else "$role: ${turn.text}"
+        }
+        val modeGuidance = when (mode) {
+            AiAdvisorMode.CHAT -> "Веди живой диалог: учитывай уточнения из предыдущих сообщений («покороче», «без ужасов», «другие варианты») и не повторяй уже предложенные фильмы."
+            AiAdvisorMode.MOVIE_FOR_TWO -> "Режим «Кино на двоих»: пользователь указал два разных вкуса. Найди 5 фильмов, которые станут идеальным компромиссом для ОБОИХ зрителей."
+            AiAdvisorMode.FORGOTTEN_PLOT -> "Режим «По забытому сюжету»: пользователь пытается вспомнить название фильма по сцене, персонажу или финалу. Угадай наиболее вероятные реальные фильмы/сериалы."
+        }
 
         val systemInstruction = """
             Ты — ИИ-киносоветник в российском приложении-кинотеатре.
-            Подбери 5 реальных фильмов или сериалов, которые идеально подходят под описание интересов пользователя.
-            Избегай фильмов из списка уже просмотренных.
+            $modeGuidance
+            Подбери 5 реальных фильмов или сериалов.
+            Избегай фильмов из списка уже просмотренных (если это не режим поиска забытого сюжета).
             Учитывай понравившиеся фильмы пользователя: $likedText.
-            Уже просмотренные (не предлагай их): $watchedText.
+            Уже просмотренные: $watchedText.
             Ответь СТРОГО валидным JSON без лишнего текста:
             {
               "summary": "Короткий живой комментарий на русском (1-2 предложения)",
@@ -227,17 +470,27 @@ class AiMovieAdvisorService(
             }
         """.trimIndent()
 
+        val userBlock = buildString {
+            append(systemInstruction)
+            if (historyContext.isNotBlank()) {
+                append("\n\nПредыдущий диалог:\n")
+                append(historyContext)
+            }
+            append("\n\nНовый запрос пользователя: ")
+            append(prompt)
+        }
+
         val payloadMap = mapOf(
             "contents" to listOf(
                 mapOf(
                     "role" to "user",
                     "parts" to listOf(
-                        mapOf("text" to "$systemInstruction\n\nЗапрос пользователя: $prompt")
+                        mapOf("text" to userBlock)
                     )
                 )
             ),
             "generationConfig" to mapOf(
-                "temperature" to 0.7,
+                "temperature" to if (mode == AiAdvisorMode.FORGOTTEN_PLOT) 0.35 else 0.7,
                 "responseMimeType" to "application/json"
             )
         )
@@ -270,7 +523,8 @@ class AiMovieAdvisorService(
                     }
                 }
                 ?: continue
-            if (matchedMovie.kpId in watchedIds) continue
+            if (mode != AiAdvisorMode.FORGOTTEN_PLOT && matchedMovie.kpId in watchedIds) continue
+            if (matchedMovie.kpId in excludedIds) continue
             if (seenIds.add(matchedMovie.kpId)) {
                 resolvedRecommendations.add(
                     RecommendedMovie(
@@ -401,15 +655,29 @@ class AiMovieAdvisorService(
         val onlineSeedQueries: List<String> = emptyList()
     )
 
+    private fun parseDurationMinutes(duration: String): Int {
+        if (duration.isBlank()) return 0
+        val hours = Regex("(\\d+)\\s*ч").find(duration)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        val mins = Regex("(\\d+)\\s*мин").find(duration)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        return hours * 60 + mins
+    }
+
     companion object {
         private val SERIES_HINTS = listOf("сериал", "сезон", "серий", "шоу", "на выходные", "долгий")
         private val FILM_HINTS = listOf("фильм", "полнометраж", "на один вечер", "кино на вечер")
         private val FRESH_HINTS = listOf("нов", "свеж", "современн", "2023", "2024", "2025", "последн")
         private val CLASSIC_HINTS = listOf("классик", "культов", "старый", "90-х", "легендарн")
+        private val SHORTER_HINTS = listOf("покороч", "коротк", "до 2 час", "не длинн", "быстр", "до 120")
+        private val NO_HORROR_HINTS = listOf("без ужас", "не страшн", "без хоррор", "без скример")
 
         private val STOP_WORDS = setOf(
             "хочу", "посмотреть", "посоветуй", "подбери", "что-нибудь", "фильм", "фильмы",
             "кино", "сериал", "сериалы", "очень", "просто", "вечер", "такой", "чтобы", "меня"
+        )
+
+        private val PLOT_NOISE_WORDS = setOf(
+            "помню", "название", "забыл", "забыла", "сюжет", "сцена", "момент", "главный",
+            "герой", "конце", "потом", "когда", "который", "которая", "какой", "вроде", "там"
         )
 
         private val SEMANTIC_CONCEPTS = listOf(

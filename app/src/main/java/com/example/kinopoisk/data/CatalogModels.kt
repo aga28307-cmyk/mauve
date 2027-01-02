@@ -57,6 +57,119 @@ enum class AiModelOption(
     )
 }
 
+enum class AiAdvisorMode(
+    val label: String,
+    val subtitle: String,
+    val placeholder: String
+) {
+    CHAT(
+        label = "Диалог",
+        subtitle = "Уточняйте: «покороче», «без ужасов», «ещё варианты»",
+        placeholder = "Например: мрачный детектив в дождливом городе или фантастика в духе Интерстеллара"
+    ),
+    MOVIE_FOR_TWO(
+        label = "На двоих",
+        subtitle = "Подберём компромиссный фильм под два разных вкуса",
+        placeholder = "Например: фантастика + романтическая комедия"
+    ),
+    FORGOTTEN_PLOT(
+        label = "По сюжету",
+        subtitle = "Опишите сцену, финал или деталь — найдём название",
+        placeholder = "Например: астронавт попадает в библиотеку за шкафом дочери и шлёт код морзе"
+    )
+}
+
+@Immutable
+data class AiChatTurn(
+    val id: String,
+    val isUser: Boolean,
+    val text: String,
+    val mode: AiAdvisorMode = AiAdvisorMode.CHAT,
+    val result: AiAdvisorResult? = null
+)
+
+@Immutable
+data class SeriesProgressState(
+    val kpId: String,
+    val seasonCount: Int = 1,
+    val episodesPerSeason: Int = 10,
+    val watchedEpisodes: Set<String> = emptySet(),
+    val currentSeason: Int = 1
+) {
+    val totalEpisodes: Int
+        get() = (seasonCount.coerceAtLeast(1) * episodesPerSeason.coerceAtLeast(1))
+
+    val watchedCount: Int
+        get() = watchedEpisodes.size
+
+    val progressFraction: Float
+        get() = if (totalEpisodes <= 0) 0f else (watchedCount.toFloat() / totalEpisodes.toFloat()).coerceIn(0f, 1f)
+
+    val nextUnwatched: Pair<Int, Int>?
+        get() {
+            for (s in 1..seasonCount.coerceAtLeast(1)) {
+                for (e in 1..episodesPerSeason.coerceAtLeast(1)) {
+                    if (episodeCode(s, e) !in watchedEpisodes) return s to e
+                }
+            }
+            return null
+        }
+
+    val nextUnwatchedLabel: String?
+        get() = nextUnwatched?.let { (s, e) -> episodeCode(s, e) }
+
+    fun watchedCountInSeason(season: Int): Int {
+        val prefix = String.format(java.util.Locale.US, "S%02dE", season.coerceAtLeast(1))
+        return watchedEpisodes.count { it.startsWith(prefix) }
+    }
+
+    companion object {
+        fun episodeCode(season: Int, episode: Int): String {
+            return String.format(
+                java.util.Locale.US,
+                "S%02dE%02d",
+                season.coerceAtLeast(1),
+                episode.coerceAtLeast(1)
+            )
+        }
+    }
+}
+
+@Immutable
+data class MovieTimecodeNote(
+    val id: String,
+    val kpId: String,
+    val positionSeconds: Long,
+    val text: String,
+    val isSpoiler: Boolean = false,
+    val createdAtEpochMs: Long = System.currentTimeMillis()
+) {
+    val formattedTimecode: String
+        get() = formatPlaybackTime(positionSeconds)
+}
+
+@Immutable
+data class HandoffConfig(
+    val host: String = "",
+    val pin: String = ""
+) {
+    val isConfigured: Boolean
+        get() = host.isNotBlank() && pin.isNotBlank()
+}
+
+@Immutable
+data class HandoffPayload(
+    val kpId: String,
+    val title: String,
+    val mediaType: MediaType = MediaType.FILM,
+    val positionSeconds: Long = 0L,
+    val season: Int = 0,
+    val episode: Int = 0,
+    val posterUrl: String = "",
+    val fromDevice: String = "Mauve",
+    val updatedAtEpochMs: Long = System.currentTimeMillis()
+)
+
 @Immutable
 data class RecommendedMovie(
     val movie: CatalogMovie,

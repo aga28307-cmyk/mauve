@@ -1,15 +1,20 @@
 package com.example.kinopoisk.ui.state
 
+import com.example.kinopoisk.data.AiAdvisorMode
 import com.example.kinopoisk.data.AiAdvisorResult
+import com.example.kinopoisk.data.AiChatTurn
 import com.example.kinopoisk.data.AiModelOption
 import com.example.kinopoisk.data.CatalogFilter
 import com.example.kinopoisk.data.CatalogMovie
 import com.example.kinopoisk.data.CuratedKinopoiskCatalog
+import com.example.kinopoisk.data.HandoffConfig
+import com.example.kinopoisk.data.MovieTimecodeNote
 import com.example.kinopoisk.data.PlaybackProgress
 import com.example.kinopoisk.data.PlayerMirror
 import com.example.kinopoisk.data.PlayerSettingsState
 import com.example.kinopoisk.data.RecommendationBasis
 import com.example.kinopoisk.data.RecommendedMovie
+import com.example.kinopoisk.data.SeriesProgressState
 import com.example.kinopoisk.data.WatchedItem
 import com.example.kinopoisk.data.WishlistFilter
 import com.example.kinopoisk.data.WishlistItem
@@ -66,13 +71,24 @@ data class KinopoiskUiState(
     val isLoadingLiveRecommendations: Boolean = false,
     val recommendationRefreshSeed: Int = 0,
 
-    // AI Movie Advisor (LLM / Semantic) State
+    // AI Movie Advisor (Multi-turn Chat, Movie-for-Two, Forgotten Plot — #18 / #35)
     val isAiAdvisorOpen: Boolean = false,
+    val aiAdvisorMode: AiAdvisorMode = AiAdvisorMode.CHAT,
     val selectedAiModel: AiModelOption = AiModelOption.BUILT_IN_SEMANTIC,
     val geminiApiKey: String = "",
     val aiPrompt: String = "",
+    val aiPartnerPrompt: String = "",
+    val aiChatHistory: List<AiChatTurn> = emptyList(),
     val isAiThinking: Boolean = false,
     val aiResult: AiAdvisorResult? = null,
+
+    // Series Tracker SxxExx (#23), Timecode Notes (#24), and LAN Handoff (#14 / #84)
+    val seriesProgressMap: Map<String, SeriesProgressState> = emptyMap(),
+    val timecodeNotesMap: Map<String, List<MovieTimecodeNote>> = emptyMap(),
+    val handoffConfig: HandoffConfig = HandoffConfig(),
+    val isHandoffSheetOpen: Boolean = false,
+    val isHandoffBusy: Boolean = false,
+    val handoffStatusMessage: String? = null,
 
     // Internal Native Catalog & Built-in Player State
     val allCatalogMovies: List<CatalogMovie> = CuratedKinopoiskCatalog,

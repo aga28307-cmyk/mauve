@@ -28,6 +28,14 @@
 - (NSString *)preferredAudioNameForKpId:(NSString *)kpId;
 - (void)setPreferredAudioName:(NSString *)audioName forKpId:(NSString *)kpId;
 
+// Per-episode watched toggle (#23) & LAN Handoff (#14 / #84)
+- (BOOL)toggleEpisodeWatchedForKpId:(NSString *)kpId season:(NSInteger)season episode:(NSString *)episode;
+- (NSInteger)watchedCountForKpId:(NSString *)kpId season:(NSInteger)season;
+- (NSString *)handoffHost;
+- (void)setHandoffHost:(NSString *)host;
+- (NSString *)handoffPin;
+- (void)setHandoffPin:(NSString *)pin;
+
 // Formatting helpers
 + (NSString *)formatTime:(double)seconds;
 + (NSString *)formatDurationMinutes:(NSInteger)seconds;

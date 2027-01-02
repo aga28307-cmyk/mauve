@@ -75,9 +75,12 @@ import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.size.Precision
 import coil.size.Size
+import androidx.compose.material.icons.rounded.CastConnected
 import com.example.kinopoisk.data.CatalogMovie
 import com.example.kinopoisk.data.MovieCastMember
+import com.example.kinopoisk.data.MovieTimecodeNote
 import com.example.kinopoisk.data.PlaybackProgress
+import com.example.kinopoisk.data.SeriesProgressState
 import com.example.kinopoisk.domain.MediaType
 import com.example.kinopoisk.ui.components.MauveBackdrop
 import com.example.kinopoisk.ui.components.MauvePrimaryButton
@@ -103,6 +106,8 @@ fun MovieDetailScreen(
     allCatalogMovies: List<CatalogMovie> = emptyList(),
     watchedIds: Set<String> = emptySet(),
     userRatings: Map<String, Int> = emptyMap(),
+    seriesProgress: SeriesProgressState? = null,
+    timecodeNotes: List<MovieTimecodeNote> = emptyList(),
     onLoadDetails: () -> Unit,
     onBack: () -> Unit,
     onWatchNow: (resumeImmediately: Boolean) -> Unit,
@@ -111,6 +116,15 @@ fun MovieDetailScreen(
     onToggleWatched: () -> Unit,
     onToggleWishlist: () -> Unit,
     onSetUserRating: (Int?) -> Unit = {},
+    onToggleSeriesEpisode: (season: Int, episode: Int) -> Unit = { _, _ -> },
+    onMarkNextSeriesEpisode: () -> Unit = {},
+    onSelectSeriesSeason: (Int) -> Unit = {},
+    onAddSeriesSeason: () -> Unit = {},
+    onAddSeriesEpisodeSlot: () -> Unit = {},
+    onAddTimecodeNote: (positionSeconds: Long, text: String, isSpoiler: Boolean) -> Unit = { _, _, _ -> },
+    onDeleteTimecodeNote: (noteId: String) -> Unit = {},
+    onJumpToTimecode: (positionSeconds: Long) -> Unit = {},
+    onSendToPc: () -> Unit = {},
     onSelectRelatedMovie: (CatalogMovie) -> Unit,
     onSearchCastInCatalog: (String) -> Unit = {},
     onOpenAiSimilar: () -> Unit,
@@ -354,6 +368,13 @@ fun MovieDetailScreen(
                         onClick = onToggleWishlist,
                         modifier = Modifier.weight(1f)
                     )
+                    MauveSecondaryButton(
+                        text = "На ПК",
+                        leadingIcon = Icons.Rounded.CastConnected,
+                        height = 46.dp,
+                        onClick = onSendToPc,
+                        modifier = Modifier.weight(0.75f)
+                    )
                 }
 
                 // Compact genres + watched status row
@@ -489,6 +510,34 @@ fun MovieDetailScreen(
                         }
                     }
                 }
+
+                // ==========================================
+                // 2.6 Per-Episode Series Tracker SxxExx (#23)
+                // ==========================================
+                if (movie.mediaType == MediaType.SERIES) {
+                    SeriesEpisodeTrackerCard(
+                        kpId = movie.kpId,
+                        state = seriesProgress,
+                        onToggleEpisode = onToggleSeriesEpisode,
+                        onMarkNextWatched = onMarkNextSeriesEpisode,
+                        onSelectSeason = onSelectSeriesSeason,
+                        onAddSeason = onAddSeriesSeason,
+                        onAddEpisodeSlot = onAddSeriesEpisodeSlot,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                }
+
+                // ==========================================
+                // 2.7 Personal Timecode Notes with Spoiler Shield (#24)
+                // ==========================================
+                TimecodeNotesSection(
+                    notes = timecodeNotes,
+                    defaultPositionSeconds = savedProgress?.positionSeconds ?: 0L,
+                    onAddNote = onAddTimecodeNote,
+                    onDeleteNote = onDeleteTimecodeNote,
+                    onJumpToTimecode = onJumpToTimecode,
+                    modifier = Modifier.padding(top = 8.dp)
+                )
             }
 
             // ==========================================

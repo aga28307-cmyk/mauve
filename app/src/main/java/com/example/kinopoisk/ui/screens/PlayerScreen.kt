@@ -63,7 +63,9 @@ import androidx.compose.material.icons.rounded.AddTask
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
+import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Favorite
@@ -179,10 +181,13 @@ fun PlayerScreen(
     onStartFromBeginning: () -> Unit,
     onDismissResumePrompt: () -> Unit,
     onSeekConsumed: () -> Unit,
+    onAddTimecodeNote: (positionSeconds: Long, text: String, isSpoiler: Boolean) -> Unit = { _, _, _ -> },
+    onSendToPc: (positionSeconds: Long) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var reloadNonce by remember { mutableIntStateOf(0) }
     var showSettingsSheet by remember { mutableStateOf(false) }
+    var showAddNoteDialog by remember { mutableStateOf(false) }
 
     val watchUrl = remember(movie.kpId, movie.mediaType, activeMirror) {
         movie.watchUrl(activeMirror)
@@ -680,6 +685,8 @@ fun PlayerScreen(
                         onToggleLiked = { onToggleLiked(movie) },
                         onToggleWatched = { onToggleWatched(movie) },
                         onToggleWishlist = { onToggleWishlist(movie) },
+                        onOpenAddNote = { showAddNoteDialog = true },
+                        onSendToPc = { onSendToPc(savedProgress?.positionSeconds ?: 0L) },
                         onReload = { reloadNonce++ },
                         onFullscreen = { onToggleFullscreen(true) }
                     )
@@ -768,6 +775,8 @@ fun PlayerScreen(
                         onToggleLiked = { onToggleLiked(movie) },
                         onToggleWatched = { onToggleWatched(movie) },
                         onToggleWishlist = { onToggleWishlist(movie) },
+                        onOpenAddNote = { showAddNoteDialog = true },
+                        onSendToPc = { onSendToPc(savedProgress?.positionSeconds ?: 0L) },
                         onReload = { reloadNonce++ },
                         onFullscreen = { onToggleFullscreen(true) }
                     )
@@ -821,6 +830,17 @@ fun PlayerScreen(
                 showUnlockHint = true
             },
             onDismiss = { showSettingsSheet = false }
+        )
+    }
+
+    if (showAddNoteDialog) {
+        AddTimecodeNoteDialog(
+            initialSeconds = savedProgress?.positionSeconds ?: 0L,
+            onSave = { sec, text, spoiler ->
+                onAddTimecodeNote(sec, text, spoiler)
+                showAddNoteDialog = false
+            },
+            onDismiss = { showAddNoteDialog = false }
         )
     }
 }
@@ -1041,6 +1061,8 @@ private fun MovieDetailsSection(
     onToggleLiked: () -> Unit,
     onToggleWatched: () -> Unit,
     onToggleWishlist: () -> Unit,
+    onOpenAddNote: () -> Unit = {},
+    onSendToPc: () -> Unit = {},
     onReload: () -> Unit,
     onFullscreen: () -> Unit
 ) {
@@ -1184,6 +1206,20 @@ private fun MovieDetailsSection(
                 leadingIcon = if (isFavorite) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
                 active = isFavorite,
                 onClick = onToggleFavorite,
+                height = 40.dp
+            )
+
+            MauveSecondaryButton(
+                text = "Заметка",
+                leadingIcon = Icons.Rounded.EditNote,
+                onClick = onOpenAddNote,
+                height = 40.dp
+            )
+
+            MauveSecondaryButton(
+                text = "На ПК",
+                leadingIcon = Icons.Rounded.CastConnected,
+                onClick = onSendToPc,
                 height = 40.dp
             )
 

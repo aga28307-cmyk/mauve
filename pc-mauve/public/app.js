@@ -1655,6 +1655,7 @@
       state.recent = [movie, ...state.recent.filter((m) => m.kpId !== movie.kpId)].slice(0, 12);
       markMovieMutated(movie.kpId);
       saveState();
+      broadcastLocalHandoff(movie);
     }
     render();
     loadStreamsForMovie(movie);
@@ -2888,6 +2889,9 @@
           `;
         })()}
 
+        ${movie.mediaType === "SERIES" ? renderSeriesTrackerCard(movie.kpId) : ""}
+        ${renderTimecodeNotesCard(movie.kpId)}
+
         ${synopsis ? `<div class="detail-synopsis">${esc(synopsis)}</div>` : ""}
 
         ${cast.length || isLoadingCast ? `
@@ -2992,6 +2996,7 @@
             <button class="btn-secondary ${isWatched ? "active" : ""}" id="playerWatchedBtn">${isWatched ? "✓ Просмотрено" : "Отметить просмотр"}</button>
             <button class="btn-secondary ${isInWl ? "active" : ""}" id="playerWishlistBtn">${isInWl ? "В желаниях" : "В желания"}</button>
             <button class="btn-secondary ${isFav ? "active" : ""}" id="playerFavBtn">${isFav ? "В избранном" : "Сохранить"}</button>
+            <button class="btn-secondary" id="playerAddNoteBtn">📝 Заметка</button>
             <button class="btn-secondary" id="playerReloadBtn">Обновить</button>
           </div>
 
@@ -3186,6 +3191,47 @@
               <button class="btn-secondary full" id="rlSkipBtn">Отложить</button>
             </div>
           ` : `<div class="section-sub">Нет подходящих фильмов под выбранный фильтр.</div>`}
+        </div>
+      `;
+    } else if (activeModal === "handoff") {
+      const info = handoffInfoCache;
+      const ips = info?.ips || [];
+      const primaryAddr = ips.length ? `${ips[0]}:${info.port || 4177}` : `127.0.0.1:${info?.port || 4177}`;
+      const incoming = info?.handoff;
+      host.innerHTML = `
+        <div class="modal-sheet" style="max-width:520px;">
+          <div class="top-bar">
+            <div>
+              <div style="font-size:20px;font-weight:600;">Handoff (Wi-Fi)</div>
+              <div class="section-sub">Мгновенная передача фильма между Android, iPad и ПК</div>
+            </div>
+            <button class="btn-secondary" id="closeModalBtn">Закрыть</button>
+          </div>
+          <div class="card" style="display:flex;flex-direction:column;gap:10px;">
+            <div class="section-sub">Введите эти данные в Mauve на Android (боковое меню → Handoff с Mauve PC) или на iPad:</div>
+            <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border-radius:10px;background:rgba(255,255,255,0.04);">
+              <span class="section-sub">Адрес ПК</span>
+              <strong style="font-size:15px;letter-spacing:0.3px;">${esc(primaryAddr)}</strong>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;padding:10px 12px;border-radius:10px;background:rgba(255,255,255,0.04);">
+              <span class="section-sub">PIN сопряжения</span>
+              <strong style="font-size:20px;letter-spacing:3px;color:var(--mauve-accent);">${esc(info?.pin || "------")}</strong>
+            </div>
+            ${ips.length > 1 ? `<div class="section-sub">Другие интерфейсы: ${esc(ips.slice(1).map((ip) => `${ip}:${info.port || 4177}`).join(", "))}</div>` : ""}
+            <div style="display:flex;gap:8px;margin-top:4px;">
+              <button class="btn-secondary" id="handoffCopyBtn" style="flex:1;">Копировать адрес и PIN</button>
+              <button class="btn-secondary" id="handoffRotatePinBtn">Обновить PIN</button>
+            </div>
+          </div>
+          ${incoming ? `
+            <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
+              <div>
+                <div style="font-size:14px;font-weight:600;">${esc(incoming.title)}</div>
+                <div class="section-sub">От: ${esc(incoming.fromDevice || "Устройство")}${incoming.positionSeconds > 0 ? ` · ${formatDurationClock(incoming.positionSeconds)}` : ""}</div>
+              </div>
+              <button class="btn-primary" id="handoffOpenLatestBtn">▶ Открыть</button>
+            </div>
+          ` : `<div class="section-sub" style="padding:4px;">Пока нет входящих передач. Нажмите «На ПК» в Mauve на телефоне или iPad.</div>`}
         </div>
       `;
     } else if (activeModal === "wrapped") {
@@ -4107,6 +4153,50 @@
       renderModal();
     });
 
+    // Series Tracker SxxExx (#23) & Timecode Notes (#24) listeners
+    if (state.detailMovie) {
+      const dKpId = state.detailMovie.kpId;
+      main.querySelectorAll("[data-ep-toggle]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const [s, e] = btn.dataset.epToggle.split(":").map(Number);
+          toggleSeriesEpisodePc(dKpId, s, e);
+        });
+      });
+      main.querySelectorAll("[data-ep-season]").forEach((btn) => {
+        btn.addEventListener("click", () => selectSeriesSeasonPc(dKpId, Number(btn.dataset.epSeason)));
+      });
+      main.querySelector("#seriesMarkNextBtn")?.addEventListener("click", () => markNextSeriesEpisodePc(dKpId));
+      main.querySelector("#seriesAddSeasonBtn")?.addEventListener("click", () => addSeriesSeasonPc(dKpId));
+      main.querySelector("#seriesAddEpSlotBtn")?.addEventListener("click", () => addSeriesEpisodeSlotPc(dKpId));
+      main.querySelector("#detailAddNoteBtn")?.addEventListener("click", () => promptAddTimecodeNotePc(dKpId));
+      main.querySelectorAll("[data-note-del]").forEach((btn) => {
+        btn.addEventListener("click", () => deleteTimecodeNotePc(dKpId, btn.dataset.noteDel));
+      });
+      main.querySelectorAll("[data-note-reveal]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const id = btn.dataset.noteReveal;
+          if (revealedSpoilerNoteIds.has(id)) revealedSpoilerNoteIds.delete(id);
+          else revealedSpoilerNoteIds.add(id);
+          render();
+        });
+      });
+      main.querySelectorAll("[data-note-jump]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const sec = Number(btn.dataset.noteJump) || 0;
+          if (state.detailMovie) {
+            state.progressMap[dKpId] = {
+              kpId: dKpId,
+              positionSeconds: sec,
+              durationSeconds: state.progressMap[dKpId]?.durationSeconds || 0,
+              updatedAtEpochMs: Date.now()
+            };
+            saveState();
+            openMovie(state.detailMovie);
+          }
+        });
+      });
+    }
+
     const searchInput = main.querySelector("#catalogSearchInput");
     if (searchInput) {
       searchInput.addEventListener("input", (e) => {
@@ -4295,6 +4385,9 @@
     main.querySelector("#playerWatchedBtn")?.addEventListener("click", () => toggleInList("watched", state.activePlayerMovie));
     main.querySelector("#playerWishlistBtn")?.addEventListener("click", () => toggleMovieInWishlist(state.activePlayerMovie));
     main.querySelector("#playerFavBtn")?.addEventListener("click", () => toggleInList("favorites", state.activePlayerMovie));
+    main.querySelector("#playerAddNoteBtn")?.addEventListener("click", () => {
+      if (state.activePlayerMovie) promptAddTimecodeNotePc(state.activePlayerMovie.kpId);
+    });
     main.querySelector("#playerReloadBtn")?.addEventListener("click", () => loadStreamsForMovie(state.activePlayerMovie, true));
     main.querySelector("#playerPinTopBtn")?.addEventListener("click", () => {
       isAlwaysOnTop = !isAlwaysOnTop;
@@ -4333,6 +4426,28 @@
     host.querySelector("#closeModalBtn")?.addEventListener("click", () => {
       activeModal = null;
       renderModal();
+    });
+    host.querySelector("#handoffCopyBtn")?.addEventListener("click", () => {
+      const info = handoffInfoCache;
+      if (!info) return;
+      const ip = info.ips?.[0] || "127.0.0.1";
+      const text = `${ip}:${info.port || 4177} · PIN: ${info.pin}`;
+      navigator.clipboard?.writeText(text).catch(() => {});
+      alert(`Скопировано: ${text}`);
+    });
+    host.querySelector("#handoffRotatePinBtn")?.addEventListener("click", async () => {
+      try {
+        const r = await fetch("/api/handoff/rotate-pin", { method: "POST" });
+        if (r.ok) {
+          const d = await r.json();
+          handoffInfoCache = { ...(handoffInfoCache || {}), ...d };
+          renderModal();
+        }
+      } catch { /* ignore */ }
+    });
+    host.querySelector("#handoffOpenLatestBtn")?.addEventListener("click", () => {
+      const h = handoffInfoCache?.handoff;
+      if (h) openHandoffPayloadPc(h);
     });
     // Command Palette (Ctrl+K) listeners (#49)
     const cmdkInput = host.querySelector("#cmdkInput");
@@ -4844,10 +4959,281 @@
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
+  // ========================
+  // Series Tracker SxxExx (#23), Timecode Notes (#24) & LAN Handoff (#14 / #84)
+  // ========================
+  const revealedSpoilerNoteIds = new Set();
+  let handoffInfoCache = null;
+  let lastNotifiedHandoffTs = 0;
+
+  function epCodePc(season, episode) {
+    return `S${String(Math.max(1, season)).padStart(2, "0")}E${String(Math.max(1, episode)).padStart(2, "0")}`;
+  }
+
+  function formatDurationClock(sec) {
+    const s = Math.max(0, Math.floor(Number(sec) || 0));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const r = s % 60;
+    return h > 0
+      ? `${h}:${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`
+      : `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+  }
+
+  function parseClockSeconds(raw) {
+    const parts = String(raw || "").trim().split(":").map((x) => Number(x.trim())).filter((n) => !Number.isNaN(n) && n >= 0);
+    if (parts.length === 1) return Math.floor(parts[0]);
+    if (parts.length === 2) return Math.floor(parts[0] * 60 + parts[1]);
+    if (parts.length === 3) return Math.floor(parts[0] * 3600 + parts[1] * 60 + parts[2]);
+    return 0;
+  }
+
+  function getSeriesStatePc(kpId) {
+    state.seriesProgress = state.seriesProgress || {};
+    const cur = state.seriesProgress[kpId] || { seasonCount: 1, episodesPerSeason: 10, currentSeason: 1, watchedEpisodes: [] };
+    return {
+      seasonCount: Math.max(1, Number(cur.seasonCount) || 1),
+      episodesPerSeason: Math.max(1, Number(cur.episodesPerSeason) || 10),
+      currentSeason: Math.max(1, Number(cur.currentSeason) || 1),
+      watchedEpisodes: Array.isArray(cur.watchedEpisodes) ? cur.watchedEpisodes : []
+    };
+  }
+
+  function nextUnwatchedEpPc(sp) {
+    const set = new Set(sp.watchedEpisodes);
+    for (let s = 1; s <= sp.seasonCount; s++) {
+      for (let e = 1; e <= sp.episodesPerSeason; e++) {
+        if (!set.has(epCodePc(s, e))) return { s, e, code: epCodePc(s, e) };
+      }
+    }
+    return null;
+  }
+
+  function toggleSeriesEpisodePc(kpId, season, episode) {
+    const sp = getSeriesStatePc(kpId);
+    const code = epCodePc(season, episode);
+    const set = new Set(sp.watchedEpisodes);
+    if (set.has(code)) set.delete(code);
+    else set.add(code);
+    state.seriesProgress[kpId] = {
+      ...sp,
+      seasonCount: Math.max(sp.seasonCount, season),
+      episodesPerSeason: Math.max(sp.episodesPerSeason, episode),
+      currentSeason: season,
+      watchedEpisodes: [...set].sort()
+    };
+    saveState();
+    render();
+  }
+
+  function markNextSeriesEpisodePc(kpId) {
+    const sp = getSeriesStatePc(kpId);
+    const next = nextUnwatchedEpPc(sp);
+    if (next) toggleSeriesEpisodePc(kpId, next.s, next.e);
+  }
+
+  function selectSeriesSeasonPc(kpId, season) {
+    const sp = getSeriesStatePc(kpId);
+    state.seriesProgress[kpId] = { ...sp, seasonCount: Math.max(sp.seasonCount, season), currentSeason: season };
+    saveState();
+    render();
+  }
+
+  function addSeriesSeasonPc(kpId) {
+    const sp = getSeriesStatePc(kpId);
+    const nextSeason = Math.min(30, sp.seasonCount + 1);
+    selectSeriesSeasonPc(kpId, nextSeason);
+  }
+
+  function addSeriesEpisodeSlotPc(kpId) {
+    const sp = getSeriesStatePc(kpId);
+    state.seriesProgress[kpId] = { ...sp, episodesPerSeason: Math.min(60, sp.episodesPerSeason + 2) };
+    saveState();
+    render();
+  }
+
+  function renderSeriesTrackerCard(kpId) {
+    const sp = getSeriesStatePc(kpId);
+    const watchedSet = new Set(sp.watchedEpisodes);
+    const total = sp.seasonCount * sp.episodesPerSeason;
+    const pct = total > 0 ? Math.min(100, Math.round((watchedSet.size / total) * 100)) : 0;
+    const next = nextUnwatchedEpPc(sp);
+    const season = Math.min(sp.currentSeason, sp.seasonCount);
+
+    return `
+      <div class="rating-card" style="display:flex;flex-direction:column;gap:10px;">
+        <div class="rating-header">
+          <div>
+            <div style="font-size:14px;font-weight:600;">Трекер серий</div>
+            <div class="section-sub">${next ? `Просмотрено ${watchedSet.size} из ${total} · Далее ${next.code}` : `Все ${watchedSet.size} серий отмечены`}</div>
+          </div>
+          ${next ? `<button class="filter-chip active" id="seriesMarkNextBtn">✓ ${next.code}</button>` : ""}
+        </div>
+        <div style="height:5px;border-radius:99px;background:rgba(255,255,255,0.08);overflow:hidden;">
+          <div style="height:100%;width:${pct}%;background:var(--mauve-accent);"></div>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          ${Array.from({ length: sp.seasonCount }, (_, i) => i + 1).map((s) => `
+            <button class="filter-chip ${s === season ? "active" : ""}" data-ep-season="${s}">Сезон ${s}</button>
+          `).join("")}
+          <button class="filter-chip" id="seriesAddSeasonBtn">+ Сезон</button>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          ${Array.from({ length: sp.episodesPerSeason }, (_, i) => i + 1).map((ep) => {
+            const code = epCodePc(season, ep);
+            const done = watchedSet.has(code);
+            return `<button class="rating-pill ${done ? "active" : ""}" style="min-width:44px;padding:0 8px;" data-ep-toggle="${season}:${ep}">${done ? "✓ " : ""}E${String(ep).padStart(2, "0")}</button>`;
+          }).join("")}
+          <button class="rating-pill" style="min-width:64px;padding:0 8px;" id="seriesAddEpSlotBtn">+2 серии</button>
+        </div>
+      </div>
+    `;
+  }
+
+  function promptAddTimecodeNotePc(kpId) {
+    const defSec = state.progressMap?.[kpId]?.positionSeconds || 0;
+    const rawTime = prompt("Таймкод (ММ:СС или Ч:ММ:СС):", formatDurationClock(defSec));
+    if (rawTime === null) return;
+    const text = prompt("Текст заметки (цитата, момент или саундтрек):");
+    if (!text || !text.trim()) return;
+    const isSpoiler = confirm("Скрыть эту заметку под шторкой спойлера? (ОК — скрыть, Отмена — показывать сразу)");
+    state.timecodeNotes = state.timecodeNotes || {};
+    const list = Array.isArray(state.timecodeNotes[kpId]) ? state.timecodeNotes[kpId] : [];
+    list.push({
+      id: `note_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      kpId,
+      positionSeconds: parseClockSeconds(rawTime),
+      text: text.trim(),
+      isSpoiler,
+      createdAtEpochMs: Date.now()
+    });
+    list.sort((a, b) => a.positionSeconds - b.positionSeconds);
+    state.timecodeNotes[kpId] = list;
+    saveState();
+    render();
+  }
+
+  function deleteTimecodeNotePc(kpId, noteId) {
+    if (!state.timecodeNotes?.[kpId]) return;
+    state.timecodeNotes[kpId] = state.timecodeNotes[kpId].filter((n) => n.id !== noteId);
+    saveState();
+    render();
+  }
+
+  function renderTimecodeNotesCard(kpId) {
+    const notes = (state.timecodeNotes && state.timecodeNotes[kpId]) || [];
+    return `
+      <div class="rating-card" style="display:flex;flex-direction:column;gap:10px;">
+        <div class="rating-header">
+          <div style="font-size:14px;font-weight:600;">Таймкод-заметки (${notes.length})</div>
+          <button class="filter-chip" id="detailAddNoteBtn">+ Заметка</button>
+        </div>
+        ${notes.length ? notes.map((n) => {
+          const revealed = !n.isSpoiler || revealedSpoilerNoteIds.has(n.id);
+          return `
+            <div style="display:flex;align-items:flex-start;gap:10px;padding:8px 10px;border-radius:10px;background:rgba(255,255,255,0.035);">
+              <button class="filter-chip active" data-note-jump="${n.positionSeconds}" style="flex-shrink:0;">▶ ${formatDurationClock(n.positionSeconds)}</button>
+              <div style="flex:1;font-size:13px;line-height:1.4;">
+                ${revealed
+                  ? `<span>${esc(n.text)}</span>${n.isSpoiler ? ` <button style="font-size:11px;color:var(--mauve-text-muted);cursor:pointer;margin-left:6px;" data-note-reveal="${esc(n.id)}">(скрыть)</button>` : ""}`
+                  : `<button class="filter-chip" data-note-reveal="${esc(n.id)}">Спойлер · нажмите, чтобы открыть</button>`}
+              </div>
+              <button style="color:var(--mauve-text-muted);cursor:pointer;font-size:14px;" data-note-del="${esc(n.id)}" title="Удалить">✕</button>
+            </div>
+          `;
+        }).join("") : `<div class="section-sub">Сохраняйте цитаты и моменты с привязкой к минуте фильма и защитой от спойлеров.</div>`}
+      </div>
+    `;
+  }
+
+  function broadcastLocalHandoff(movie) {
+    if (!movie || !movie.kpId) return;
+    const pos = state.progressMap?.[movie.kpId]?.positionSeconds || 0;
+    fetch("/api/handoff/push", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        kpId: String(movie.kpId),
+        title: movie.title || `Фильм #${movie.kpId}`,
+        mediaType: movie.mediaType || "FILM",
+        positionSeconds: pos,
+        posterUrl: movie.posterUrl || "",
+        fromDevice: "Mauve PC"
+      })
+    }).catch(() => {});
+  }
+
+  function openHandoffPayloadPc(h) {
+    if (!h || !h.kpId) return;
+    const existing = findMovieById(String(h.kpId));
+    const movie = existing || {
+      kpId: String(h.kpId),
+      title: h.title || `Фильм #${h.kpId}`,
+      mediaType: h.mediaType || "FILM",
+      year: 0,
+      ratingKp: 0,
+      genres: [],
+      posterUrl: h.posterUrl || `https://st.kp.yandex.net/images/film_big/${h.kpId}.jpg`,
+      synopsis: ""
+    };
+    if (h.positionSeconds > 0) {
+      state.progressMap[movie.kpId] = {
+        kpId: movie.kpId,
+        positionSeconds: h.positionSeconds,
+        durationSeconds: state.progressMap[movie.kpId]?.durationSeconds || 0,
+        updatedAtEpochMs: Date.now()
+      };
+      saveState();
+    }
+    activeModal = null;
+    renderModal();
+    openMovie(movie);
+  }
+
+  async function refreshHandoffInfo(openModalAfter = false) {
+    try {
+      const r = await fetch("/api/handoff/info");
+      if (r.ok) {
+        handoffInfoCache = await r.json();
+        const sub = document.getElementById("sidebarHandoffSub");
+        if (sub && handoffInfoCache?.pin) {
+          sub.textContent = `PIN ${handoffInfoCache.pin}`;
+        }
+        if (openModalAfter) {
+          activeModal = "handoff";
+          renderModal();
+        }
+      }
+    } catch { /* ignore */ }
+  }
+
+  async function pollIncomingHandoff() {
+    if (document.hidden || isFullscreenActive()) return;
+    try {
+      const r = await fetch("/api/handoff/latest");
+      if (!r.ok) return;
+      const d = await r.json();
+      const h = d?.handoff;
+      if (!h || !h.isRemoteOrigin || !h.updatedAtEpochMs) return;
+      if (h.updatedAtEpochMs <= lastNotifiedHandoffTs) return;
+      lastNotifiedHandoffTs = h.updatedAtEpochMs;
+      if (handoffInfoCache) handoffInfoCache.handoff = h;
+      const timeHint = h.positionSeconds > 0 ? ` (${formatDurationClock(h.positionSeconds)})` : "";
+      const go = confirm(`Принято по Handoff от ${h.fromDevice || "устройства"}:\n«${h.title}»${timeHint}\n\nОткрыть сейчас в плеере Mauve PC?`);
+      if (go) openHandoffPayloadPc(h);
+    } catch { /* ignore */ }
+  }
+
   function exportLibraryJsonFile() {
+    const flatNotes = [];
+    for (const [kpId, list] of Object.entries(state.timecodeNotes || {})) {
+      if (Array.isArray(list)) {
+        for (const n of list) flatNotes.push({ ...n, kpId });
+      }
+    }
     const payload = {
       app: "Mauve",
-      schemaVersion: 1,
+      schemaVersion: 2,
       exportedAtEpochMs: Date.now(),
       favorites: state.favorites || [],
       liked: state.liked || [],
@@ -4858,7 +5244,9 @@
         completed: Boolean(w.completed),
         kpId: w.movie?.kpId || ""
       })),
-      progressMap: state.progressMap || {}
+      progressMap: state.progressMap || {},
+      seriesProgress: state.seriesProgress || {},
+      timecodeNotes: flatNotes
     };
     triggerDownloadFile("mauve-backup.json", JSON.stringify(payload, null, 2), "application/json;charset=utf-8");
   }
@@ -4942,6 +5330,41 @@
           }
         }
       }
+      if (parsed.seriesProgress && typeof parsed.seriesProgress === "object") {
+        state.seriesProgress = state.seriesProgress || {};
+        for (const [kpId, incoming] of Object.entries(parsed.seriesProgress)) {
+          if (!kpId || !incoming) continue;
+          const cur = getSeriesStatePc(kpId);
+          const mergedSet = new Set([...cur.watchedEpisodes, ...(incoming.watchedEpisodes || [])]);
+          state.seriesProgress[kpId] = {
+            seasonCount: Math.max(cur.seasonCount, Number(incoming.seasonCount) || 1),
+            episodesPerSeason: Math.max(cur.episodesPerSeason, Number(incoming.episodesPerSeason) || 10),
+            currentSeason: Number(incoming.currentSeason) || cur.currentSeason,
+            watchedEpisodes: [...mergedSet].sort()
+          };
+          added++;
+        }
+      }
+      if (Array.isArray(parsed.timecodeNotes)) {
+        state.timecodeNotes = state.timecodeNotes || {};
+        for (const n of parsed.timecodeNotes) {
+          if (!n || !n.id || !n.kpId || !n.text) continue;
+          const list = Array.isArray(state.timecodeNotes[n.kpId]) ? state.timecodeNotes[n.kpId] : [];
+          if (!list.some((ex) => ex.id === n.id)) {
+            list.push({
+              id: String(n.id),
+              kpId: String(n.kpId),
+              positionSeconds: Math.max(0, Number(n.positionSeconds) || 0),
+              text: String(n.text),
+              isSpoiler: Boolean(n.isSpoiler),
+              createdAtEpochMs: Number(n.createdAtEpochMs) || Date.now()
+            });
+            list.sort((a, b) => a.positionSeconds - b.positionSeconds);
+            state.timecodeNotes[n.kpId] = list;
+            added++;
+          }
+        }
+      }
       if (Array.isArray(parsed.wishlist)) {
         const existingTitles = new Set((state.wishlist || []).map((w) => w.rawTitle.toLowerCase()));
         const newTitles = parsed.wishlist
@@ -4969,6 +5392,9 @@
     if (btn) btn.classList.toggle("active", isIncognitoMode);
   }
 
+  document.getElementById("btnOpenHandoff")?.addEventListener("click", () => {
+    refreshHandoffInfo(true);
+  });
   document.getElementById("btnToggleIncognito")?.addEventListener("click", () => {
     isIncognitoMode = !isIncognitoMode;
     updateIncognitoSidebarUi();
@@ -4998,11 +5424,13 @@
       }
     })
     .catch(() => {
-      if (versionEl) versionEl.textContent = "Mauve v1.7.0";
+      if (versionEl) versionEl.textContent = "Mauve v1.8.0";
     });
 
   render();
   scheduleLiveRecommendationsRefresh(false);
+  refreshHandoffInfo(false);
+  setInterval(pollIncomingHandoff, 4000);
 
   // Initialize updater status & run silent GitHub update check (auto-downloads EXE on Windows)
   pollUpdateStatus().then(() => {

@@ -9,6 +9,8 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.kinopoisk.data.AiAdvisorMode
+import com.example.kinopoisk.data.AiChatTurn
 import com.example.kinopoisk.data.AiModelOption
 import com.example.kinopoisk.data.AiMovieAdvisorService
 import com.example.kinopoisk.data.AudioTrackPreset
@@ -16,13 +18,19 @@ import com.example.kinopoisk.data.CatalogFilter
 import com.example.kinopoisk.data.CatalogMovie
 import com.example.kinopoisk.data.CatalogRepository
 import com.example.kinopoisk.data.DetectedPlayerTrack
+import com.example.kinopoisk.data.HandoffClient
+import com.example.kinopoisk.data.HandoffConfig
+import com.example.kinopoisk.data.HandoffPayload
 import com.example.kinopoisk.data.LibraryBackupCodec
+import com.example.kinopoisk.data.MovieTimecodeNote
 import com.example.kinopoisk.data.PlaybackProgress
 import com.example.kinopoisk.data.PlaybackSpeed
 import com.example.kinopoisk.data.PlayerMirror
 import com.example.kinopoisk.data.PlayerSettingsState
 import com.example.kinopoisk.data.RecommendationBasis
 import com.example.kinopoisk.data.ScreenshotOcrService
+import com.example.kinopoisk.data.SeriesAndNotesStore
+import com.example.kinopoisk.data.SeriesProgressState
 import com.example.kinopoisk.data.VideoQuality
 import com.example.kinopoisk.data.WatchedItem
 import com.example.kinopoisk.data.WishlistFilter
@@ -105,6 +113,8 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
     private val ocrService = ScreenshotOcrService()
     private val aiAdvisorService = AiMovieAdvisorService(catalogRepository)
     private val appUpdateService = AppUpdateService()
+    private val seriesNotesStore = SeriesAndNotesStore(application)
+    private val handoffClient = HandoffClient()
     private val watchedDateFormatter = DateTimeFormatter.ofPattern("d MMM", Locale.forLanguageTag("ru"))
 
     private val database = MauveDatabase.getInstance(application)
@@ -432,7 +442,10 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
                             customManifestUrl = savedCustomUpdateUrl,
                             autoCheckOnLaunch = savedAutoCheckUpdates,
                             dismissedVersionName = savedDismissedVer
-                        )
+                        ),
+                        seriesProgressMap = seriesNotesStore.loadSeriesProgress(),
+                        timecodeNotesMap = seriesNotesStore.loadTimecodeNotes(),
+                        handoffConfig = seriesNotesStore.loadHandoffConfig()
                     )
                 }
 
@@ -454,7 +467,10 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
                             audioPreset = loaded.playerSettings.audioPreset,
                             customVoiceover = loaded.playerSettings.customVoiceover
                         ),
-                        appUpdate = loaded.appUpdate
+                        appUpdate = loaded.appUpdate,
+                        seriesProgressMap = loaded.seriesProgressMap,
+                        timecodeNotesMap = loaded.timecodeNotesMap,
+                        handoffConfig = loaded.handoffConfig
                     )
                 }
 
@@ -1272,8 +1288,27 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.update { it.copy(isAiAdvisorOpen = open) }
     }
 
+    fun setAiAdvisorMode(mode: AiAdvisorMode) {
+        _uiState.update { it.copy(aiAdvisorMode = mode) }
+    }
+
     fun updateAiPrompt(prompt: String) {
         _uiState.update { it.copy(aiPrompt = prompt) }
+    }
+
+    fun updateAiPartnerPrompt(prompt: String) {
+        _uiState.update { it.copy(aiPartnerPrompt = prompt) }
+    }
+
+    fun clearAiChat() {
+        _uiState.update {
+            it.copy(
+                aiChatHistory = emptyList(),
+                aiResult = null,
+                aiPrompt = "",
+                aiPartnerPrompt = ""
+            )
+        }
     }
 
     fun selectAiModel(model: AiModelOption) {
@@ -1299,31 +1334,320 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun runAiRecommendation(customPrompt: String? = null) {
-        val promptToUse = (customPrompt ?: _uiState.value.aiPrompt).trim()
+        val current = _uiState.value
+        val mode = current.aiAdvisorMode
+        val promptToUse = if (customPrompt != null) {
+            customPrompt.trim()
+        } else if (mode == AiAdvisorMode.MOVIE_FOR_TWO && current.aiPartnerPrompt.isNotBlank()) {
+            "${current.aiPrompt.trim()} + ${current.aiPartnerPrompt.trim()}".trim(' ', '+')
+        } else {
+            current.aiPrompt.trim()
+        }
         if (promptToUse.isEmpty()) return
+
+        val previousHistory = current.aiChatHistory
+        val previousSuggestedIds = if (customPrompt != null &&
+            (customPrompt.contains("ещё", ignoreCase = true) ||
+                customPrompt.contains("друг", ignoreCase = true) ||
+                previousHistory.isNotEmpty())
+        ) {
+            previousHistory.flatMap { it.result?.recommendations.orEmpty() }.mapTo(HashSet()) { it.movie.kpId }
+        } else {
+            emptySet()
+        }
+
+        val userTurn = AiChatTurn(
+            id = "u_${UUID.randomUUID()}",
+            isUser = true,
+            text = promptToUse,
+            mode = mode
+        )
 
         _uiState.update {
             it.copy(
-                aiPrompt = promptToUse,
+                aiPrompt = if (customPrompt == null && mode == AiAdvisorMode.CHAT) "" else promptToUse,
+                aiChatHistory = (it.aiChatHistory + userTurn).takeLast(12),
                 isAiThinking = true
             )
         }
 
         viewModelScope.launch {
             val state = _uiState.value
-            val result = aiAdvisorService.recommendByInterests(
+            val result = aiAdvisorService.recommendConversational(
                 prompt = promptToUse,
+                mode = mode,
+                history = previousHistory,
+                excludedIds = previousSuggestedIds,
                 model = state.selectedAiModel,
                 geminiApiKey = state.geminiApiKey,
                 watchedMovies = if (state.isIncognitoMode) emptyList() else state.watchedItems.map { it.movie },
                 likedMovies = if (state.isIncognitoMode) emptyList() else (state.likedMovies + state.favoriteMovies).distinctBy { it.kpId }
             )
+            val assistantTurn = AiChatTurn(
+                id = "a_${UUID.randomUUID()}",
+                isUser = false,
+                text = result.summary,
+                mode = mode,
+                result = result
+            )
             _uiState.update {
                 it.copy(
                     isAiThinking = false,
-                    aiResult = result
+                    aiResult = result,
+                    aiChatHistory = (it.aiChatHistory + assistantTurn).takeLast(14)
                 )
             }
+        }
+    }
+
+    // ========================
+    // Per-Episode Series Tracker SxxExx (#23)
+    // ========================
+
+    fun toggleSeriesEpisode(kpId: String, season: Int, episode: Int) {
+        if (kpId.isBlank()) return
+        val code = SeriesProgressState.episodeCode(season, episode)
+        _uiState.update { state ->
+            val current = state.seriesProgressMap[kpId] ?: SeriesProgressState(kpId = kpId)
+            val updatedSet = if (code in current.watchedEpisodes) {
+                current.watchedEpisodes - code
+            } else {
+                current.watchedEpisodes + code
+            }
+            val updatedState = current.copy(
+                seasonCount = maxOf(current.seasonCount, season),
+                episodesPerSeason = maxOf(current.episodesPerSeason, episode),
+                currentSeason = season,
+                watchedEpisodes = updatedSet
+            )
+            val nextMap = state.seriesProgressMap + (kpId to updatedState)
+            viewModelScope.launch(Dispatchers.IO) { seriesNotesStore.saveSeriesProgress(nextMap) }
+            state.copy(seriesProgressMap = nextMap)
+        }
+    }
+
+    fun markNextSeriesEpisodeWatched(kpId: String) {
+        val current = _uiState.value.seriesProgressMap[kpId] ?: SeriesProgressState(kpId = kpId)
+        val (s, e) = current.nextUnwatched ?: return
+        toggleSeriesEpisode(kpId, s, e)
+    }
+
+    fun selectSeriesSeason(kpId: String, season: Int) {
+        if (kpId.isBlank() || season < 1) return
+        _uiState.update { state ->
+            val current = state.seriesProgressMap[kpId] ?: SeriesProgressState(kpId = kpId)
+            val updated = current.copy(
+                seasonCount = maxOf(current.seasonCount, season),
+                currentSeason = season
+            )
+            val nextMap = state.seriesProgressMap + (kpId to updated)
+            viewModelScope.launch(Dispatchers.IO) { seriesNotesStore.saveSeriesProgress(nextMap) }
+            state.copy(seriesProgressMap = nextMap)
+        }
+    }
+
+    fun addSeriesSeason(kpId: String) {
+        val current = _uiState.value.seriesProgressMap[kpId] ?: SeriesProgressState(kpId = kpId)
+        val nextSeason = (current.seasonCount + 1).coerceAtMost(30)
+        selectSeriesSeason(kpId, nextSeason)
+    }
+
+    fun addSeriesEpisodeSlot(kpId: String) {
+        if (kpId.isBlank()) return
+        _uiState.update { state ->
+            val current = state.seriesProgressMap[kpId] ?: SeriesProgressState(kpId = kpId)
+            val updated = current.copy(
+                episodesPerSeason = (current.episodesPerSeason + 2).coerceAtMost(60)
+            )
+            val nextMap = state.seriesProgressMap + (kpId to updated)
+            viewModelScope.launch(Dispatchers.IO) { seriesNotesStore.saveSeriesProgress(nextMap) }
+            state.copy(seriesProgressMap = nextMap)
+        }
+    }
+
+    // ========================
+    // Personal Timecode Notes with Spoiler Shield (#24)
+    // ========================
+
+    fun addTimecodeNote(kpId: String, positionSeconds: Long, text: String, isSpoiler: Boolean) {
+        val clean = text.trim()
+        if (kpId.isBlank() || clean.isEmpty()) return
+        val note = MovieTimecodeNote(
+            id = "note_${UUID.randomUUID()}",
+            kpId = kpId,
+            positionSeconds = positionSeconds.coerceAtLeast(0L),
+            text = clean,
+            isSpoiler = isSpoiler
+        )
+        _uiState.update { state ->
+            val list = (state.timecodeNotesMap[kpId].orEmpty() + note).sortedBy { it.positionSeconds }
+            val nextMap = state.timecodeNotesMap + (kpId to list)
+            viewModelScope.launch(Dispatchers.IO) { seriesNotesStore.saveTimecodeNotes(nextMap) }
+            state.copy(timecodeNotesMap = nextMap)
+        }
+    }
+
+    fun deleteTimecodeNote(kpId: String, noteId: String) {
+        _uiState.update { state ->
+            val list = state.timecodeNotesMap[kpId].orEmpty().filterNot { it.id == noteId }
+            val nextMap = if (list.isEmpty()) {
+                state.timecodeNotesMap - kpId
+            } else {
+                state.timecodeNotesMap + (kpId to list)
+            }
+            viewModelScope.launch(Dispatchers.IO) { seriesNotesStore.saveTimecodeNotes(nextMap) }
+            state.copy(timecodeNotesMap = nextMap)
+        }
+    }
+
+    fun openMovieAtTimecode(movie: CatalogMovie, positionSeconds: Long) {
+        playMovie(movie, resumeImmediately = true)
+        _uiState.update {
+            it.copy(
+                pendingResumeMovieId = null,
+                pendingSeekSeconds = positionSeconds.coerceAtLeast(0L)
+            )
+        }
+    }
+
+    // ========================
+    // Seamless LAN Handoff (Android <-> Windows PC / iPad, #14 / #84)
+    // ========================
+
+    fun setHandoffSheetOpen(open: Boolean) {
+        _uiState.update {
+            it.copy(
+                isHandoffSheetOpen = open,
+                handoffStatusMessage = if (open) it.handoffStatusMessage else null
+            )
+        }
+    }
+
+    fun clearHandoffStatus() {
+        _uiState.update { it.copy(handoffStatusMessage = null) }
+    }
+
+    fun saveHandoffConfig(host: String, pin: String) {
+        val cfg = HandoffConfig(host = host.trim(), pin = pin.trim())
+        _uiState.update { it.copy(handoffConfig = cfg) }
+        viewModelScope.launch(Dispatchers.IO) {
+            seriesNotesStore.saveHandoffConfig(cfg)
+        }
+    }
+
+    fun testHandoffConnection(host: String, pin: String) {
+        saveHandoffConfig(host, pin)
+        val cfg = HandoffConfig(host = host.trim(), pin = pin.trim())
+        _uiState.update { it.copy(isHandoffBusy = true, handoffStatusMessage = "Проверяем связь с ПК...") }
+        viewModelScope.launch {
+            handoffClient.ping(cfg)
+                .onSuccess { info ->
+                    _uiState.update {
+                        it.copy(isHandoffBusy = false, handoffStatusMessage = "Подключено: $info")
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(isHandoffBusy = false, handoffStatusMessage = err.message ?: "Не удалось подключиться")
+                    }
+                }
+        }
+    }
+
+    fun sendMovieToPc(movie: CatalogMovie, positionSeconds: Long? = null) {
+        val st = _uiState.value
+        val cfg = st.handoffConfig
+        if (!cfg.isConfigured) {
+            _uiState.update {
+                it.copy(
+                    isHandoffSheetOpen = true,
+                    handoffStatusMessage = "Укажите IP компьютера и 6-значный PIN с экрана Mauve PC"
+                )
+            }
+            return
+        }
+        val pos = positionSeconds ?: st.playbackProgressMap[movie.kpId]?.positionSeconds ?: 0L
+        val seriesState = st.seriesProgressMap[movie.kpId]
+        val nextEp = seriesState?.nextUnwatched
+        val payload = HandoffPayload(
+            kpId = movie.kpId,
+            title = movie.title,
+            mediaType = movie.mediaType,
+            positionSeconds = pos,
+            season = nextEp?.first ?: 0,
+            episode = nextEp?.second ?: 0,
+            posterUrl = movie.posterUrl,
+            fromDevice = "Android · ${android.os.Build.MODEL}"
+        )
+        _uiState.update { it.copy(isHandoffBusy = true, handoffStatusMessage = "Отправляем «${movie.title}» на ПК...") }
+        viewModelScope.launch {
+            handoffClient.pushToPc(cfg, payload)
+                .onSuccess {
+                    val timeHint = if (pos > 0L) " (${com.example.kinopoisk.data.formatPlaybackTime(pos)})" else ""
+                    _uiState.update {
+                        it.copy(
+                            isHandoffBusy = false,
+                            handoffStatusMessage = "Отправлено на ПК: «${movie.title}»$timeHint"
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            isHandoffBusy = false,
+                            isHandoffSheetOpen = true,
+                            handoffStatusMessage = err.message ?: "Ошибка отправки на ПК"
+                        )
+                    }
+                }
+        }
+    }
+
+    fun pullLatestFromPc(onMovieReady: (CatalogMovie, Long) -> Unit) {
+        val cfg = _uiState.value.handoffConfig
+        if (!cfg.isConfigured) {
+            _uiState.update {
+                it.copy(
+                    isHandoffSheetOpen = true,
+                    handoffStatusMessage = "Сначала укажите IP и PIN Mauve PC"
+                )
+            }
+            return
+        }
+        _uiState.update { it.copy(isHandoffBusy = true, handoffStatusMessage = "Запрашиваем плеер с ПК...") }
+        viewModelScope.launch {
+            handoffClient.pullLatestFromPc(cfg)
+                .onSuccess { payload ->
+                    if (payload == null) {
+                        _uiState.update {
+                            it.copy(isHandoffBusy = false, handoffStatusMessage = "На ПК сейчас ничего не передано")
+                        }
+                    } else {
+                        val base = resolveMovieById(payload.kpId)
+                        val movie = if (base.title.startsWith("Фильм #")) {
+                            base.copy(
+                                title = payload.title,
+                                mediaType = payload.mediaType,
+                                posterUrl = payload.posterUrl.ifBlank { base.posterUrl }
+                            )
+                        } else {
+                            base
+                        }
+                        _uiState.update {
+                            it.copy(
+                                isHandoffBusy = false,
+                                isHandoffSheetOpen = false,
+                                handoffStatusMessage = "Подхвачено с ${payload.fromDevice}: «${movie.title}»"
+                            )
+                        }
+                        onMovieReady(movie, payload.positionSeconds)
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(isHandoffBusy = false, handoffStatusMessage = err.message ?: "Не удалось связаться с ПК")
+                    }
+                }
         }
     }
 
@@ -1347,7 +1671,9 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
             watched = st.watchedItems,
             userRatings = st.userRatings,
             wishlist = st.wishlistItems,
-            progressMap = st.playbackProgressMap
+            progressMap = st.playbackProgressMap,
+            seriesProgress = st.seriesProgressMap,
+            timecodeNotes = st.timecodeNotesMap
         )
     }
 
@@ -1424,6 +1750,34 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
                     if (newTitles.isNotEmpty()) {
                         importWishlistFromRawText(newTitles.joinToString("\n"))
                         mergedCount += newTitles.size
+                    }
+                }
+                if (backup.seriesProgress.isNotEmpty() || backup.timecodeNotes.isNotEmpty()) {
+                    val mergedSeries = cur.seriesProgressMap.toMutableMap()
+                    backup.seriesProgress.forEach { (kpId, incoming) ->
+                        val ex = mergedSeries[kpId]
+                        mergedSeries[kpId] = if (ex == null) incoming else ex.copy(
+                            seasonCount = maxOf(ex.seasonCount, incoming.seasonCount),
+                            episodesPerSeason = maxOf(ex.episodesPerSeason, incoming.episodesPerSeason),
+                            watchedEpisodes = ex.watchedEpisodes + incoming.watchedEpisodes
+                        )
+                        mergedCount++
+                    }
+                    val mergedNotes = cur.timecodeNotesMap.toMutableMap()
+                    backup.timecodeNotes.forEach { (kpId, incomingList) ->
+                        val existingIds = mergedNotes[kpId].orEmpty().mapTo(HashSet()) { it.id }
+                        val added = incomingList.filterNot { it.id in existingIds }
+                        if (added.isNotEmpty()) {
+                            mergedNotes[kpId] = (mergedNotes[kpId].orEmpty() + added).sortedBy { it.positionSeconds }
+                            mergedCount += added.size
+                        }
+                    }
+                    withContext(Dispatchers.IO) {
+                        seriesNotesStore.saveSeriesProgress(mergedSeries)
+                        seriesNotesStore.saveTimecodeNotes(mergedNotes)
+                    }
+                    _uiState.update {
+                        it.copy(seriesProgressMap = mergedSeries, timecodeNotesMap = mergedNotes)
                     }
                 }
                 triggerManualSync()

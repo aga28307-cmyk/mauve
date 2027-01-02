@@ -30,6 +30,7 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Casino
+import androidx.compose.material.icons.rounded.CastConnected
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
@@ -82,6 +83,7 @@ fun CinemaSideDrawerContent(
     onOpenWishlistImport: () -> Unit,
     onPlayRandomMovie: () -> Unit,
     onToggleIncognitoMode: () -> Unit = {},
+    onOpenHandoffSheet: () -> Unit = {},
     onExportBackupJson: () -> Unit = {},
     onExportBackupCsv: () -> Unit = {},
     onImportBackupJson: () -> Unit = {},
@@ -323,8 +325,19 @@ fun CinemaSideDrawerContent(
             )
         }
 
-        // Group 3: Privacy & Portable Backups (#87 / #11)
-        TelegramGroupedSection(title = "Приватность и бэкап") {
+        // Group 3: Privacy, Handoff & Portable Backups (#14 / #87 / #11)
+        TelegramGroupedSection(title = "Устройства и бэкап") {
+            TelegramSettingsRow(
+                icon = Icons.Rounded.CastConnected,
+                title = "Handoff с Mauve PC",
+                trailingText = if (uiState.handoffConfig.isConfigured) "Подключено" else "Настроить",
+                highlighted = uiState.handoffConfig.isConfigured,
+                onClick = {
+                    onClose()
+                    onOpenHandoffSheet()
+                },
+                showDivider = true
+            )
             TelegramSettingsRow(
                 icon = Icons.Rounded.VisibilityOff,
                 title = "Режим инкогнито",

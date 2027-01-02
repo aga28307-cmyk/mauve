@@ -270,6 +270,74 @@ static double MVStoreDouble(id obj) {
     }
 }
 
+#pragma mark - Series Tracker & LAN Handoff
+
+- (BOOL)toggleEpisodeWatchedForKpId:(NSString *)kpId season:(NSInteger)season episode:(NSString *)episode {
+    if (kpId.length == 0 || season <= 0 || episode.length == 0) return NO;
+    @synchronized(self) {
+        NSMutableDictionary *map = [self loadDictForKey:kMVKeyProgress];
+        NSString *k = [self progressKeyForKpId:kpId season:season episode:episode];
+        MVProgress *p = nil;
+        id existing = map[k];
+        if ([existing isKindOfClass:[NSDictionary class]]) {
+            p = [[MVProgress alloc] initWithDictionary:existing];
+        } else {
+            p = [[MVProgress alloc] init];
+            p.kpId = kpId;
+            p.season = season;
+            p.episode = episode;
+        }
+        p.watched = !p.watched;
+        if (!p.watched) {
+            p.position = 0.0;
+        }
+        p.updatedAt = [[NSDate date] timeIntervalSince1970] * 1000.0;
+        map[k] = [p toDictionary];
+        map = [self trimDict:map maxItems:kMVMaxProgressItems];
+        [self saveDict:map forKey:kMVKeyProgress];
+        return p.watched;
+    }
+}
+
+- (NSInteger)watchedCountForKpId:(NSString *)kpId season:(NSInteger)season {
+    if (kpId.length == 0 || season <= 0) return 0;
+    @synchronized(self) {
+        NSDictionary *map = [self loadDictForKey:kMVKeyProgress];
+        NSString *prefix = [NSString stringWithFormat:@"%@|%ld|", kpId, (long)season];
+        NSInteger count = 0;
+        for (NSString *k in map) {
+            if (![k hasPrefix:prefix]) continue;
+            id val = map[k];
+            if (![val isKindOfClass:[NSDictionary class]]) continue;
+            MVProgress *p = [[MVProgress alloc] initWithDictionary:val];
+            if (p.watched) count++;
+        }
+        return count;
+    }
+}
+
+- (NSString *)handoffHost {
+    NSString *s = [[NSUserDefaults standardUserDefaults] stringForKey:@"mauve.handoffHost"];
+    return s ?: @"";
+}
+
+- (void)setHandoffHost:(NSString *)host {
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    [ud setObject:(host ?: @"") forKey:@"mauve.handoffHost"];
+    [ud synchronize];
+}
+
+- (NSString *)handoffPin {
+    NSString *s = [[NSUserDefaults standardUserDefaults] stringForKey:@"mauve.handoffPin"];
+    return s ?: @"";
+}
+
+- (void)setHandoffPin:(NSString *)pin {
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    [ud setObject:(pin ?: @"") forKey:@"mauve.handoffPin"];
+    [ud synchronize];
+}
+
 #pragma mark - Formatting
 
 + (NSString *)formatTime:(double)seconds {

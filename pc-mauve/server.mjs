@@ -1,5 +1,7 @@
 import http from "node:http";
 import fs from "node:fs";
+import os from "node:os";
+import crypto from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn, execFileSync } from "node:child_process";
@@ -30,6 +32,56 @@ const APP_VERSION = (() => {
   }
 })();
 const desktopUpdater = createDesktopUpdater(APP_VERSION);
+
+// ========================
+// Seamless LAN Handoff (#14 / #84) — PIN-protected, strictly isolated from local-only APIs
+// ========================
+const HANDOFF_PIN_FILE = path.join(os.homedir(), ".mauve-handoff-pin");
+function loadOrCreateHandoffPin() {
+  try {
+    const saved = fs.readFileSync(HANDOFF_PIN_FILE, "utf8").trim();
+    if (/^\d{6}$/.test(saved)) return saved;
+  } catch { /* generate new */ }
+  const fresh = String(crypto.randomInt(100000, 1000000));
+  try { fs.writeFileSync(HANDOFF_PIN_FILE, fresh, { encoding: "utf8", mode: 0o600 }); } catch { /* ignore */ }
+  return fresh;
+}
+let handoffPin = loadOrCreateHandoffPin();
+let latestHandoff = null;
+
+function rotateHandoffPin() {
+  handoffPin = String(crypto.randomInt(100000, 1000000));
+  try { fs.writeFileSync(HANDOFF_PIN_FILE, handoffPin, { encoding: "utf8", mode: 0o600 }); } catch { /* ignore */ }
+  return handoffPin;
+}
+
+function getLanIpv4Addresses() {
+  const out = [];
+  const ifaces = os.networkInterfaces();
+  for (const entries of Object.values(ifaces)) {
+    for (const info of entries || []) {
+      if (info && info.family === "IPv4" && !info.internal) {
+        out.push(info.address);
+      }
+    }
+  }
+  return out;
+}
+
+function isLoopbackRemote(req) {
+  const raw = String(req.socket?.remoteAddress || "").trim();
+  return raw === "127.0.0.1" || raw === "::1" || raw === "::ffff:127.0.0.1";
+}
+
+function verifyHandoffPin(req, reqUrl) {
+  const supplied = String(req.headers["x-mauve-pin"] || reqUrl.searchParams.get("pin") || "").trim();
+  if (!supplied || supplied.length !== handoffPin.length) return false;
+  try {
+    return crypto.timingSafeEqual(Buffer.from(supplied, "utf8"), Buffer.from(handoffPin, "utf8"));
+  } catch {
+    return false;
+  }
+}
 
 const MAX_CACHE_ENTRIES = 150;
 const SEARCH_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -1310,6 +1362,80 @@ const server = http.createServer(async (req, res) => {
   try {
     const reqUrl = new URL(req.url || "/", `http://127.0.0.1:${PORT}`);
     const pathname = reqUrl.pathname;
+    const isLocal = isLoopbackRemote(req);
+
+    // LAN security boundary: non-loopback clients may ONLY reach PIN-protected /api/handoff/* routes
+    if (!isLocal) {
+      res.setHeader("Access-Control-Allow-Origin", "*");
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Mauve-Pin");
+      res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+      if (req.method === "OPTIONS") {
+        res.writeHead(204);
+        return res.end();
+      }
+      if (!pathname.startsWith("/api/handoff/") || pathname === "/api/handoff/info" || pathname === "/api/handoff/rotate-pin") {
+        return sendJson(res, 403, { error: "Forbidden on LAN" });
+      }
+      if (!verifyHandoffPin(req, reqUrl)) {
+        return sendJson(res, 401, { error: "Invalid Handoff PIN" });
+      }
+    }
+
+    // ========================
+    // LAN Handoff APIs (Android / iPad <-> Mauve PC, #14 / #84)
+    // ========================
+    if (pathname === "/api/handoff/info" && req.method === "GET") {
+      return sendJson(res, 200, {
+        pin: handoffPin,
+        port: PORT,
+        ips: getLanIpv4Addresses(),
+        deviceName: os.hostname(),
+        version: APP_VERSION,
+        handoff: latestHandoff
+      });
+    }
+
+    if (pathname === "/api/handoff/rotate-pin" && req.method === "POST") {
+      return sendJson(res, 200, {
+        pin: rotateHandoffPin(),
+        port: PORT,
+        ips: getLanIpv4Addresses(),
+        deviceName: os.hostname()
+      });
+    }
+
+    if (pathname === "/api/handoff/ping" && req.method === "GET") {
+      return sendJson(res, 200, {
+        ok: true,
+        deviceName: os.hostname(),
+        version: APP_VERSION
+      });
+    }
+
+    if (pathname === "/api/handoff/latest" && req.method === "GET") {
+      return sendJson(res, 200, { ok: true, handoff: latestHandoff });
+    }
+
+    if (pathname === "/api/handoff/push" && req.method === "POST") {
+      const body = JSON.parse((await readBody(req, 64 * 1024)).toString("utf-8") || "{}");
+      const kpId = String(body.kpId || "").trim();
+      if (!/^\d{1,12}$/.test(kpId)) {
+        return sendJson(res, 400, { error: "Invalid kpId" });
+      }
+      latestHandoff = {
+        kpId,
+        title: String(body.title || `Фильм #${kpId}`).slice(0, 160),
+        mediaType: String(body.mediaType || "FILM").toUpperCase() === "SERIES" ? "SERIES" : "FILM",
+        positionSeconds: Math.max(0, Math.floor(Number(body.positionSeconds) || 0)),
+        season: Math.max(0, Math.floor(Number(body.season) || 0)),
+        episode: Math.max(0, Math.floor(Number(body.episode) || 0)),
+        posterUrl: String(body.posterUrl || "").slice(0, 500),
+        fromDevice: String(body.fromDevice || (isLocal ? "Mauve PC" : "Мобильное устройство")).slice(0, 80),
+        isRemoteOrigin: !isLocal,
+        updatedAtEpochMs: Date.now()
+      };
+      return sendJson(res, 200, { ok: true, handoff: latestHandoff });
+    }
 
     if (pathname === "/api/version" && req.method === "GET") {
       return sendJson(res, 200, { version: APP_VERSION });
@@ -1680,9 +1806,10 @@ function openDesktopWindow(url) {
   }
 }
 
-server.listen(PORT, "127.0.0.1", () => {
+server.listen(PORT, "0.0.0.0", () => {
   const url = `http://127.0.0.1:${PORT}`;
-  console.log(`Mauve Desktop running at ${url}`);
+  const lanIps = getLanIpv4Addresses();
+  console.log(`Mauve Desktop running at ${url}` + (lanIps.length ? ` (LAN Handoff: http://${lanIps[0]}:${PORT}, PIN ${handoffPin})` : ""));
   if (process.argv.includes("--open-app")) {
     openDesktopWindow(url);
   }

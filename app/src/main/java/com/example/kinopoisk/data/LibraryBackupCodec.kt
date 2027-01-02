@@ -18,11 +18,13 @@ data class ParsedLibraryBackup(
     val watched: List<CatalogMovie>,
     val userRatings: Map<String, Int>,
     val wishlistTitles: List<Pair<String, Boolean>>,
-    val progressMap: Map<String, PlaybackProgress>
+    val progressMap: Map<String, PlaybackProgress>,
+    val seriesProgress: Map<String, SeriesProgressState> = emptyMap(),
+    val timecodeNotes: Map<String, List<MovieTimecodeNote>> = emptyMap()
 )
 
 object LibraryBackupCodec {
-    private const val SCHEMA_VERSION = 1
+    private const val SCHEMA_VERSION = 2
 
     private val moshi = Moshi.Builder().build()
     private val mapAdapter = moshi.adapter<Map<String, Any?>>(
@@ -36,6 +38,8 @@ object LibraryBackupCodec {
         userRatings: Map<String, Int>,
         wishlist: List<WishlistItem>,
         progressMap: Map<String, PlaybackProgress>,
+        seriesProgress: Map<String, SeriesProgressState> = emptyMap(),
+        timecodeNotes: Map<String, List<MovieTimecodeNote>> = emptyMap(),
         exportedAtEpochMs: Long = System.currentTimeMillis()
     ): String {
         val payload = linkedMapOf<String, Any?>(
@@ -59,6 +63,24 @@ object LibraryBackupCodec {
                     "positionSeconds" to p.positionSeconds,
                     "durationSeconds" to p.durationSeconds,
                     "updatedAtEpochMs" to p.updatedAtEpochMs
+                )
+            },
+            "seriesProgress" to seriesProgress.mapValues { (_, sp) ->
+                mapOf(
+                    "seasonCount" to sp.seasonCount,
+                    "episodesPerSeason" to sp.episodesPerSeason,
+                    "currentSeason" to sp.currentSeason,
+                    "watchedEpisodes" to sp.watchedEpisodes.sorted()
+                )
+            },
+            "timecodeNotes" to timecodeNotes.values.flatten().map { note ->
+                mapOf(
+                    "id" to note.id,
+                    "kpId" to note.kpId,
+                    "positionSeconds" to note.positionSeconds,
+                    "text" to note.text,
+                    "isSpoiler" to note.isSpoiler,
+                    "createdAtEpochMs" to note.createdAtEpochMs
                 )
             }
         )
@@ -112,6 +134,51 @@ object LibraryBackupCodec {
             }
         }
 
+        val seriesRaw = root["seriesProgress"] as? Map<*, *>
+        val seriesProgress = LinkedHashMap<String, SeriesProgressState>()
+        seriesRaw?.forEach { (k, v) ->
+            val id = (k as? String)?.trim().orEmpty()
+            val sm = v as? Map<*, *> ?: return@forEach
+            if (id.isNotEmpty()) {
+                val seasonCount = ((sm["seasonCount"] as? Number)?.toInt() ?: 1).coerceIn(1, 30)
+                val eps = ((sm["episodesPerSeason"] as? Number)?.toInt() ?: 10).coerceIn(1, 60)
+                val curSeason = ((sm["currentSeason"] as? Number)?.toInt() ?: 1).coerceIn(1, seasonCount)
+                val watchedEps = (sm["watchedEpisodes"] as? List<*>)
+                    ?.mapNotNull { (it as? String)?.trim()?.takeIf(String::isNotBlank) }
+                    ?.toSet()
+                    .orEmpty()
+                seriesProgress[id] = SeriesProgressState(
+                    kpId = id,
+                    seasonCount = seasonCount,
+                    episodesPerSeason = eps,
+                    watchedEpisodes = watchedEps,
+                    currentSeason = curSeason
+                )
+            }
+        }
+
+        val notesRaw = root["timecodeNotes"] as? List<*>
+        val timecodeNotes = LinkedHashMap<String, MutableList<MovieTimecodeNote>>()
+        notesRaw?.forEach { entry ->
+            val nm = entry as? Map<*, *> ?: return@forEach
+            val id = (nm["id"] as? String)?.trim()?.takeIf(String::isNotBlank) ?: return@forEach
+            val kpId = (nm["kpId"] as? String)?.trim()?.takeIf(String::isNotBlank) ?: return@forEach
+            val text = (nm["text"] as? String)?.trim()?.takeIf(String::isNotBlank) ?: return@forEach
+            val pos = ((nm["positionSeconds"] as? Number)?.toLong() ?: 0L).coerceAtLeast(0L)
+            val spoiler = nm["isSpoiler"] as? Boolean ?: false
+            val createdAt = (nm["createdAtEpochMs"] as? Number)?.toLong() ?: exportedAt
+            timecodeNotes.getOrPut(kpId) { mutableListOf() }.add(
+                MovieTimecodeNote(
+                    id = id,
+                    kpId = kpId,
+                    positionSeconds = pos,
+                    text = text,
+                    isSpoiler = spoiler,
+                    createdAtEpochMs = createdAt
+                )
+            )
+        }
+
         ParsedLibraryBackup(
             schemaVersion = version,
             exportedAtEpochMs = exportedAt,
@@ -120,7 +187,9 @@ object LibraryBackupCodec {
             watched = watched,
             userRatings = ratings,
             wishlistTitles = wishlist,
-            progressMap = progress
+            progressMap = progress,
+            seriesProgress = seriesProgress,
+            timecodeNotes = timecodeNotes.mapValues { (_, list) -> list.sortedBy { it.positionSeconds } }
         )
     }
 

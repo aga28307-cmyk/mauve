@@ -119,6 +119,7 @@ import com.example.kinopoisk.ui.screens.AppUpdateBottomSheet
 import com.example.kinopoisk.ui.screens.AppUpdatePromptDialog
 import com.example.kinopoisk.ui.screens.BookmarksScreen
 import com.example.kinopoisk.ui.screens.CatalogScreen
+import com.example.kinopoisk.ui.screens.HandoffBottomSheet
 import com.example.kinopoisk.ui.screens.MovieDetailScreen
 import com.example.kinopoisk.ui.screens.PlayerScreen
 import com.example.kinopoisk.ui.screens.RecommendationOnboardingContent
@@ -246,6 +247,15 @@ fun KinopoiskApp(
             val msg = uiState.backupStatusMessage ?: return@LaunchedEffect
             Toast.makeText(appContext, msg, Toast.LENGTH_LONG).show()
             viewModel.clearBackupStatusMessage()
+        }
+
+        // Show Toast feedback for LAN Handoff when sheet is closed
+        LaunchedEffect(uiState.handoffStatusMessage, uiState.isHandoffSheetOpen) {
+            val msg = uiState.handoffStatusMessage ?: return@LaunchedEffect
+            if (!uiState.isHandoffSheetOpen) {
+                Toast.makeText(appContext, msg, Toast.LENGTH_LONG).show()
+                viewModel.clearHandoffStatus()
+            }
         }
 
         // Update dynamic launcher App Shortcuts ("Продолжить: <Название>", #4)
@@ -517,6 +527,8 @@ fun KinopoiskApp(
                                         allCatalogMovies = uiState.allCatalogMovies,
                                         watchedIds = uiState.watchedItems.mapTo(HashSet()) { it.movie.kpId },
                                         userRatings = uiState.userRatings,
+                                        seriesProgress = uiState.seriesProgressMap[movie.kpId],
+                                        timecodeNotes = uiState.timecodeNotesMap[movie.kpId].orEmpty(),
                                         onLoadDetails = { viewModel.loadMovieDetails(movie.kpId) },
                                         onBack = {
                                             if (backStack.size > 1) backStack.removeLastOrNull()
@@ -529,6 +541,23 @@ fun KinopoiskApp(
                                         onToggleWatched = { viewModel.toggleMovieWatched(movie) },
                                         onToggleWishlist = { viewModel.toggleMovieInWishlist(movie) },
                                         onSetUserRating = { score -> viewModel.setUserRating(movie, score) },
+                                        onToggleSeriesEpisode = { s, e -> viewModel.toggleSeriesEpisode(movie.kpId, s, e) },
+                                        onMarkNextSeriesEpisode = { viewModel.markNextSeriesEpisodeWatched(movie.kpId) },
+                                        onSelectSeriesSeason = { s -> viewModel.selectSeriesSeason(movie.kpId, s) },
+                                        onAddSeriesSeason = { viewModel.addSeriesSeason(movie.kpId) },
+                                        onAddSeriesEpisodeSlot = { viewModel.addSeriesEpisodeSlot(movie.kpId) },
+                                        onAddTimecodeNote = { sec, text, spoiler ->
+                                            viewModel.addTimecodeNote(movie.kpId, sec, text, spoiler)
+                                        },
+                                        onDeleteTimecodeNote = { id -> viewModel.deleteTimecodeNote(movie.kpId, id) },
+                                        onJumpToTimecode = { sec ->
+                                            viewModel.openMovieAtTimecode(movie, sec)
+                                            val playerKey = PlayerDestination(movie.kpId)
+                                            if (backStack.lastOrNull() !is PlayerDestination) {
+                                                backStack.add(playerKey)
+                                            }
+                                        },
+                                        onSendToPc = { viewModel.sendMovieToPc(movie) },
                                         onSelectRelatedMovie = ::openMovieDetail,
                                         onSearchCastInCatalog = { actorName ->
                                             navigateToTopLevel(CatalogDestination)
@@ -596,7 +625,14 @@ fun KinopoiskApp(
                                             viewModel.startMovieFromBeginning(movie.kpId)
                                         },
                                         onDismissResumePrompt = viewModel::dismissResumePrompt,
-                                        onSeekConsumed = viewModel::consumePendingSeek
+                                        onSeekConsumed = viewModel::consumePendingSeek,
+                                        onAddTimecodeNote = { sec, text, spoiler ->
+                                            viewModel.addTimecodeNote(movie.kpId, sec, text, spoiler)
+                                            Toast.makeText(appContext, "Заметка сохранена", Toast.LENGTH_SHORT).show()
+                                        },
+                                        onSendToPc = { posSec ->
+                                            viewModel.sendMovieToPc(movie, posSec)
+                                        }
                                     )
                                 }
 
@@ -645,6 +681,7 @@ fun KinopoiskApp(
                                 viewModel.pickRandomUnwatchedMovie()?.let { openMovieInPlayer(it) }
                             },
                             onToggleIncognitoMode = viewModel::toggleIncognitoMode,
+                            onOpenHandoffSheet = { viewModel.setHandoffSheetOpen(true) },
                             onExportBackupJson = { exportJsonLauncher.launch("mauve-backup.json") },
                             onExportBackupCsv = { exportCsvLauncher.launch("mauve-library.csv") },
                             onImportBackupJson = { importJsonLauncher.launch(arrayOf("application/json", "text/*")) }
@@ -672,11 +709,17 @@ fun KinopoiskApp(
         if (uiState.isAiAdvisorOpen) {
             AiMovieAdvisorBottomSheet(
                 prompt = uiState.aiPrompt,
+                partnerPrompt = uiState.aiPartnerPrompt,
+                mode = uiState.aiAdvisorMode,
+                chatHistory = uiState.aiChatHistory,
                 selectedModel = uiState.selectedAiModel,
                 geminiApiKey = uiState.geminiApiKey,
                 isThinking = uiState.isAiThinking,
                 result = uiState.aiResult,
+                onSelectMode = viewModel::setAiAdvisorMode,
                 onPromptChange = viewModel::updateAiPrompt,
+                onPartnerPromptChange = viewModel::updateAiPartnerPrompt,
+                onClearChat = viewModel::clearAiChat,
                 onSelectModel = viewModel::selectAiModel,
                 onGeminiKeyChange = viewModel::updateGeminiApiKey,
                 onSubmit = viewModel::runAiRecommendation,
@@ -686,6 +729,25 @@ fun KinopoiskApp(
                 },
                 onAddToWishlist = viewModel::toggleMovieInWishlist,
                 onDismiss = { viewModel.setAiAdvisorOpen(false) }
+            )
+        }
+
+        if (uiState.isHandoffSheetOpen) {
+            HandoffBottomSheet(
+                config = uiState.handoffConfig,
+                isBusy = uiState.isHandoffBusy,
+                statusMessage = uiState.handoffStatusMessage,
+                onSaveAndTest = viewModel::testHandoffConnection,
+                onPullFromPc = {
+                    viewModel.pullLatestFromPc { movie, posSec ->
+                        viewModel.openMovieAtTimecode(movie, posSec)
+                        val playerKey = PlayerDestination(movie.kpId)
+                        if (backStack.lastOrNull() !is PlayerDestination) {
+                            backStack.add(playerKey)
+                        }
+                    }
+                },
+                onDismiss = { viewModel.setHandoffSheetOpen(false) }
             )
         }
 
