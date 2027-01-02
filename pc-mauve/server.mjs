@@ -472,7 +472,32 @@ async function getLiveMirrorOrigins() {
   return ["https://brogiro.lat", "https://gimobrimo.lat"];
 }
 
-async function probeStreamHealth(url, referer) {
+const mirrorHealthStats = new Map(); // origin -> { ewmaMs, successRate }
+const balancerHealthStats = new Map(); // type -> { ewmaMs, successRate }
+
+function recordEwma(map, key, latencyMs, ok) {
+  const prev = map.get(key) || { ewmaMs: 900, successRate: 0.75 };
+  const alpha = 0.35;
+  map.set(key, {
+    ewmaMs: prev.ewmaMs * (1 - alpha) + Math.max(50, Math.min(8000, latencyMs)) * alpha,
+    successRate: prev.successRate * (1 - alpha) + (ok ? 1 : 0) * alpha
+  });
+}
+
+function mirrorRankScore(origin) {
+  const st = mirrorHealthStats.get(origin);
+  if (!st) return 0;
+  return st.successRate * 1000 - st.ewmaMs * 0.25;
+}
+
+function balancerBonusScore(type) {
+  const st = balancerHealthStats.get(type);
+  if (!st) return 0;
+  return Math.round(st.successRate * 140 - st.ewmaMs * 0.04);
+}
+
+async function probeStreamHealth(url, referer, type = "") {
+  const started = Date.now();
   try {
     const r = await fetch(url, {
       method: "GET",
@@ -481,10 +506,13 @@ async function probeStreamHealth(url, referer) {
         Accept: "text/html,*/*",
         ...(referer ? { Referer: referer } : {})
       },
-      signal: AbortSignal.timeout(3000)
+      signal: AbortSignal.timeout(2600)
     });
-    return r.status >= 200 && r.status < 400;
+    const ok = r.status >= 200 && r.status < 400;
+    if (type) recordEwma(balancerHealthStats, type, Date.now() - started, ok);
+    return ok;
   } catch {
+    if (type) recordEwma(balancerHealthStats, type, Date.now() - started, false);
     return false;
   }
 }
@@ -507,6 +535,272 @@ const STREAM_TYPE_LABELS = {
   VIDEOCDN: "VideoCDN"
 };
 
+/**
+ * Staggered hedged racing across mirrors (#44): launches top-ranked mirror immediately,
+ * and if no healthy Kinobox payload arrives within 450 ms, fans out to remaining mirrors
+ * concurrently and cancels losers via AbortController as soon as the first succeeds.
+ */
+async function raceMirrorStreams(origins, cleanId) {
+  if (!origins.length) return { rawData: [], usedOrigin: "" };
+  const ordered = [...origins].sort((a, b) => mirrorRankScore(b) - mirrorRankScore(a));
+  const controllers = ordered.map(() => new AbortController());
+  let settled = false;
+
+  const queryOne = async (origin, idx) => {
+    const started = Date.now();
+    const timer = setTimeout(() => controllers[idx].abort(), 5500);
+    try {
+      const apiUrl = `${origin}/kinobox/index.php?kinopoisk=${encodeURIComponent(cleanId)}`;
+      const r = await fetch(apiUrl, {
+        headers: {
+          "User-Agent": CHROME_UA,
+          Accept: "application/json",
+          Referer: `${origin}/watch?id=${cleanId}`
+        },
+        signal: controllers[idx].signal
+      });
+      if (!r.ok) {
+        recordEwma(mirrorHealthStats, origin, Date.now() - started, false);
+        throw new Error(`HTTP ${r.status}`);
+      }
+      const json = await r.json();
+      const valid = Array.isArray(json?.data)
+        ? json.data.filter((x) => x && typeof x.iframeUrl === "string" && x.iframeUrl.trim())
+        : [];
+      if (!valid.length) {
+        recordEwma(mirrorHealthStats, origin, Date.now() - started, false);
+        throw new Error("Empty data");
+      }
+      recordEwma(mirrorHealthStats, origin, Date.now() - started, true);
+      return { rawData: valid, usedOrigin: origin, winnerIdx: idx };
+    } catch (err) {
+      if (!settled) {
+        recordEwma(mirrorHealthStats, origin, Date.now() - started, false);
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  return await new Promise((resolve) => {
+    let remaining = ordered.length;
+    const hedgeTimers = [];
+
+    const finish = (payload) => {
+      if (settled) return;
+      settled = true;
+      hedgeTimers.forEach(clearTimeout);
+      controllers.forEach((c, i) => {
+        if (i !== payload.winnerIdx) {
+          try { c.abort(); } catch { /* ignore */ }
+        }
+      });
+      resolve({ rawData: payload.rawData, usedOrigin: payload.usedOrigin });
+    };
+
+    const launch = (idx) => {
+      if (settled) return;
+      queryOne(ordered[idx], idx).then(finish, () => {
+        remaining -= 1;
+        if (remaining <= 0 && !settled) {
+          settled = true;
+          hedgeTimers.forEach(clearTimeout);
+          resolve({ rawData: [], usedOrigin: ordered[0] || "" });
+        }
+      });
+    };
+
+    launch(0);
+    for (let i = 1; i < ordered.length; i++) {
+      hedgeTimers.push(setTimeout(() => launch(i), 450 * i));
+    }
+  });
+}
+
+// Local bounded HLS ring-buffer prefetch proxy (#43)
+const HLS_RING_MAX_SEGMENTS = 5;
+const HLS_RING_MAX_BYTES = 24 * 1024 * 1024;
+const hlsRingBuffer = new Map(); // segUrl -> { buffer, contentType, ts }
+const hlsPlaylistSegments = new Map(); // playlistUrl -> string[]
+const hlsInflightPrefetch = new Map(); // segUrl -> { controller, promise }
+let hlsRingTotalBytes = 0;
+
+function hlsRingPut(url, buffer, contentType) {
+  if (!buffer || buffer.length > 10 * 1024 * 1024) return;
+  if (hlsRingBuffer.has(url)) {
+    hlsRingTotalBytes -= hlsRingBuffer.get(url).buffer.length;
+    hlsRingBuffer.delete(url);
+  }
+  hlsRingBuffer.set(url, { buffer, contentType, ts: Date.now() });
+  hlsRingTotalBytes += buffer.length;
+  while (hlsRingBuffer.size > HLS_RING_MAX_SEGMENTS || hlsRingTotalBytes > HLS_RING_MAX_BYTES) {
+    const oldestKey = hlsRingBuffer.keys().next().value;
+    if (!oldestKey) break;
+    hlsRingTotalBytes -= hlsRingBuffer.get(oldestKey).buffer.length;
+    hlsRingBuffer.delete(oldestKey);
+  }
+}
+
+function prefetchHlsSegment(segUrl, referer) {
+  if (!isSafePublicHttpOrigin(segUrl) || hlsRingBuffer.has(segUrl) || hlsInflightPrefetch.has(segUrl)) return;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  const promise = (async () => {
+    try {
+      const r = await fetch(segUrl, {
+        headers: {
+          "User-Agent": CHROME_UA,
+          ...(referer ? { Referer: referer } : {})
+        },
+        signal: controller.signal
+      });
+      if (!r.ok) return null;
+      const buf = Buffer.from(await r.arrayBuffer());
+      const ct = r.headers.get("content-type") || "video/mp2t";
+      hlsRingPut(segUrl, buf, ct);
+      return { buffer: buf, contentType: ct };
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+      hlsInflightPrefetch.delete(segUrl);
+    }
+  })();
+  hlsInflightPrefetch.set(segUrl, { controller, promise });
+}
+
+async function handleHlsProxy(req, res, targetUrl, referer, playlistKey) {
+  if (!isSafePublicHttpOrigin(targetUrl)) {
+    return sendJson(res, 400, { error: "Invalid HLS upstream URL" });
+  }
+  const safeRef = referer && isSafePublicHttpOrigin(referer) ? referer : "";
+  const isPlaylist = /\.m3u8(\?|$)/i.test(targetUrl);
+
+  if (!isPlaylist) {
+    // Trigger 2-step lookahead prefetch if we know the playlist sequence
+    if (playlistKey && hlsPlaylistSegments.has(playlistKey)) {
+      const segs = hlsPlaylistSegments.get(playlistKey);
+      const idx = segs.indexOf(targetUrl);
+      if (idx >= 0) {
+        const keep = new Set([segs[idx], segs[idx + 1], segs[idx + 2]].filter(Boolean));
+        for (const [k, entry] of hlsInflightPrefetch.entries()) {
+          if (!keep.has(k)) {
+            try { entry.controller.abort(); } catch { /* ignore */ }
+            hlsInflightPrefetch.delete(k);
+          }
+        }
+        if (segs[idx + 1]) prefetchHlsSegment(segs[idx + 1], safeRef);
+        if (segs[idx + 2]) prefetchHlsSegment(segs[idx + 2], safeRef);
+      }
+    }
+
+    const cached = hlsRingBuffer.get(targetUrl);
+    if (cached) {
+      res.writeHead(200, {
+        "Content-Type": cached.contentType,
+        "Content-Length": cached.buffer.length,
+        "Cache-Control": "no-store"
+      });
+      res.end(cached.buffer);
+      return;
+    }
+
+    const inflight = hlsInflightPrefetch.get(targetUrl);
+    if (inflight) {
+      const joined = await inflight.promise;
+      if (joined) {
+        res.writeHead(200, {
+          "Content-Type": joined.contentType,
+          "Content-Length": joined.buffer.length,
+          "Cache-Control": "no-store"
+        });
+        res.end(joined.buffer);
+        return;
+      }
+    }
+  }
+
+  const headers = {
+    "User-Agent": CHROME_UA,
+    ...(safeRef ? { Referer: safeRef } : {}),
+    ...(req.headers.range ? { Range: req.headers.range } : {})
+  };
+  const upstream = await fetch(targetUrl, {
+    headers,
+    signal: AbortSignal.timeout(12000)
+  });
+
+  if (isPlaylist && upstream.ok) {
+    const rawText = await upstream.text();
+    const segments = [];
+    const base = new URL(targetUrl);
+    const plId = targetUrl;
+    const rewritten = rawText
+      .split(/\r?\n/)
+      .map((line) => {
+        const trimmed = line.trim();
+        if (!trimmed || trimmed.startsWith("#")) {
+          if (trimmed.includes('URI="')) {
+            return line.replace(/URI="([^"]+)"/g, (_, u) => {
+              try {
+                const abs = new URL(u, base).toString();
+                if (!isSafePublicHttpOrigin(abs)) return `URI="${u}"`;
+                return `URI="/api/hls-proxy?url=${encodeURIComponent(abs)}&ref=${encodeURIComponent(safeRef)}"`;
+              } catch {
+                return `URI="${u}"`;
+              }
+            });
+          }
+          return line;
+        }
+        try {
+          const abs = new URL(trimmed, base).toString();
+          if (!isSafePublicHttpOrigin(abs)) return line;
+          if (!/\.m3u8(\?|$)/i.test(abs)) segments.push(abs);
+          return `/api/hls-proxy?url=${encodeURIComponent(abs)}&ref=${encodeURIComponent(safeRef)}&pl=${encodeURIComponent(plId)}`;
+        } catch {
+          return line;
+        }
+      })
+      .join("\n");
+
+    if (segments.length) {
+      if (hlsPlaylistSegments.size > 16) {
+        const oldest = hlsPlaylistSegments.keys().next().value;
+        if (oldest) hlsPlaylistSegments.delete(oldest);
+      }
+      hlsPlaylistSegments.set(plId, segments);
+      prefetchHlsSegment(segments[0], safeRef);
+      if (segments[1]) prefetchHlsSegment(segments[1], safeRef);
+    }
+
+    const outBuf = Buffer.from(rewritten, "utf-8");
+    res.writeHead(200, {
+      "Content-Type": "application/vnd.apple.mpegurl",
+      "Content-Length": outBuf.length,
+      "Cache-Control": "no-store"
+    });
+    res.end(outBuf);
+    return;
+  }
+
+  const buf = Buffer.from(await upstream.arrayBuffer());
+  const ct = upstream.headers.get("content-type") || "application/octet-stream";
+  if (upstream.status === 200 && !isPlaylist) {
+    hlsRingPut(targetUrl, buf, ct);
+  }
+  const respHeaders = {
+    "Content-Type": ct,
+    "Content-Length": buf.length,
+    "Cache-Control": "no-store"
+  };
+  const cr = upstream.headers.get("content-range");
+  if (cr) respHeaders["Content-Range"] = cr;
+  res.writeHead(upstream.status, respHeaders);
+  res.end(buf);
+}
+
 async function handleGetStreams(kpId, forceRefresh = false) {
   const cleanId = String(kpId || "").trim();
   if (!/^\d+$/.test(cleanId)) return { streams: [], origin: "" };
@@ -520,38 +814,14 @@ async function handleGetStreams(kpId, forceRefresh = false) {
 
   const job = (async () => {
     const origins = await getLiveMirrorOrigins();
-    let rawData = [];
-    let usedOrigin = origins[0] || "";
-
-    for (const origin of origins) {
-      try {
-        const apiUrl = `${origin}/kinobox/index.php?kinopoisk=${encodeURIComponent(cleanId)}`;
-        const r = await fetch(apiUrl, {
-          headers: {
-            "User-Agent": CHROME_UA,
-            Accept: "application/json",
-            Referer: `${origin}/watch?id=${cleanId}`
-          },
-          signal: AbortSignal.timeout(6500)
-        });
-        if (!r.ok) continue;
-        const json = await r.json();
-        if (Array.isArray(json?.data) && json.data.some((x) => x?.iframeUrl)) {
-          rawData = json.data.filter((x) => x && typeof x.iframeUrl === "string" && x.iframeUrl.trim());
-          usedOrigin = origin;
-          break;
-        }
-      } catch {
-        // try next mirror origin
-      }
-    }
+    const { rawData, usedOrigin } = await raceMirrorStreams(origins, cleanId);
 
     const probed = await Promise.all(
       rawData.map(async (item, idx) => {
         const type = String(item.type || `STREAM_${idx + 1}`).toUpperCase();
         const rawUrl = item.iframeUrl.trim();
         const directUrl = rawUrl.startsWith("//") ? `https:${rawUrl}` : rawUrl;
-        const healthy = await probeStreamHealth(directUrl, `${usedOrigin}/`);
+        const healthy = await probeStreamHealth(directUrl, `${usedOrigin}/`, type);
         const quality = item.quality && item.quality !== "null" ? String(item.quality).trim() : "";
         const translation =
           item.translation && !/^не указано$/i.test(String(item.translation).trim())
@@ -566,7 +836,7 @@ async function handleGetStreams(kpId, forceRefresh = false) {
             ? `/player-frame?url=${encodeURIComponent(directUrl)}&type=ALLOHA`
             : directUrl;
 
-        const score = (healthy ? 1000 : 0) + (STREAM_TYPE_PRIORITY[type] || 30);
+        const score = (healthy ? 1000 : 0) + (STREAM_TYPE_PRIORITY[type] || 30) + balancerBonusScore(type);
         return {
           id: `${type}_${idx}`,
           type,
@@ -1043,6 +1313,13 @@ const server = http.createServer(async (req, res) => {
       const refresh = reqUrl.searchParams.get("refresh") === "1";
       const result = await handleGetStreams(kpId, refresh);
       return sendJson(res, 200, result);
+    }
+
+    if (pathname === "/api/hls-proxy" && req.method === "GET") {
+      const targetUrl = reqUrl.searchParams.get("url") || "";
+      const ref = reqUrl.searchParams.get("ref") || "";
+      const pl = reqUrl.searchParams.get("pl") || "";
+      return await handleHlsProxy(req, res, targetUrl, ref, pl);
     }
 
     if (pathname === "/api/movie-details" && req.method === "GET") {

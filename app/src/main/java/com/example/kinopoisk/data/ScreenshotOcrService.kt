@@ -8,6 +8,8 @@ import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.net.Uri
+import com.example.kinopoisk.ui.theme.PerformanceTier
+import com.example.kinopoisk.ui.theme.evaluateSystemPerformanceTier
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
 import kotlinx.coroutines.Dispatchers
@@ -181,6 +183,11 @@ class ScreenshotOcrService(
     }
 
     private fun loadAndPreprocessBitmap(context: Context, uri: Uri): ByteArray? {
+        val isEco = runCatching {
+            evaluateSystemPerformanceTier(context) == PerformanceTier.ECO
+        }.getOrDefault(false)
+        val maxDimPx = if (isEco) ECO_MAX_DIMENSION_PX else MAX_DIMENSION_PX
+
         val boundsOptions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         context.contentResolver.openInputStream(uri)?.use { stream ->
             BitmapFactory.decodeStream(stream, null, boundsOptions)
@@ -191,21 +198,21 @@ class ScreenshotOcrService(
 
         var sampleSize = 1
         val maxOrig = max(origWidth, origHeight)
-        while (maxOrig / sampleSize > MAX_DIMENSION_PX * 2) {
+        while (maxOrig / sampleSize > maxDimPx * 2) {
             sampleSize *= 2
         }
 
         val decodeOptions = BitmapFactory.Options().apply {
             inSampleSize = sampleSize
-            inPreferredConfig = Bitmap.Config.ARGB_8888
+            inPreferredConfig = if (isEco) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
         }
         val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
             BitmapFactory.decodeStream(stream, null, decodeOptions)
         } ?: return null
 
         val maxSide = max(decoded.width, decoded.height)
-        val scaled = if (maxSide > MAX_DIMENSION_PX) {
-            val ratio = MAX_DIMENSION_PX.toFloat() / maxSide.toFloat()
+        val scaled = if (maxSide > maxDimPx) {
+            val ratio = maxDimPx.toFloat() / maxSide.toFloat()
             val targetW = (decoded.width * ratio).roundToInt().coerceAtLeast(1)
             val targetH = (decoded.height * ratio).roundToInt().coerceAtLeast(1)
             Bitmap.createScaledBitmap(decoded, targetW, targetH, true).also {
@@ -308,6 +315,7 @@ class ScreenshotOcrService(
         private const val OCR_ENDPOINT = "https://api.ocr.space/parse/image"
         private const val DEFAULT_OCR_API_KEY = "helloworld"
         private const val MAX_DIMENSION_PX = 1600
+        private const val ECO_MAX_DIMENSION_PX = 1024
         private const val MAX_UPLOAD_BYTES = 950_000
         private const val DARK_LUMA_THRESHOLD = 115f
 

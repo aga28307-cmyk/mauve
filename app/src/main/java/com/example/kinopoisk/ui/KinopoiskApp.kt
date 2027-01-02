@@ -127,7 +127,9 @@ import com.example.kinopoisk.ui.theme.AppBackgroundTint
 import com.example.kinopoisk.ui.theme.AppThemePreset
 import com.example.kinopoisk.ui.theme.CinemaTheme
 import com.example.kinopoisk.ui.theme.KinopoiskTheme
+import com.example.kinopoisk.ui.theme.LocalPerformanceTier
 import com.example.kinopoisk.ui.theme.MauveTokens
+import com.example.kinopoisk.ui.theme.rememberResolvedPerformanceTier
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 
@@ -155,12 +157,17 @@ fun KinopoiskApp(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
+    val performanceTier = rememberResolvedPerformanceTier(uiState.performanceProfile)
+
     KinopoiskTheme(
         themePreset = uiState.themePreset,
         accentColor = uiState.accentColor,
         backgroundTint = uiState.backgroundTint
     ) {
-        CompositionLocalProvider(LocalWinterModeEnabled provides uiState.isWinterModeEnabled) {
+        CompositionLocalProvider(
+            LocalWinterModeEnabled provides uiState.isWinterModeEnabled,
+            LocalPerformanceTier provides performanceTier
+        ) {
         val colors = CinemaTheme.colors
         val backStack = rememberNavBackStack(CatalogDestination)
         val activeDestination = backStack.lastOrNull() ?: CatalogDestination
@@ -580,10 +587,12 @@ fun KinopoiskApp(
                 selectedTheme = uiState.themePreset,
                 selectedAccent = uiState.accentColor,
                 selectedBackground = uiState.backgroundTint,
+                selectedPerformanceProfile = uiState.performanceProfile,
                 isWinterModeEnabled = uiState.isWinterModeEnabled,
                 onSelectTheme = { preset -> viewModel.setThemePreset(preset) },
                 onSelectAccent = viewModel::setAccentColor,
                 onSelectBackground = viewModel::setBackgroundTint,
+                onSelectPerformanceProfile = viewModel::setPerformanceProfile,
                 onToggleWinterMode = viewModel::setWinterModeEnabled,
                 onDismiss = { viewModel.setAppearanceSheetOpen(false) }
             )

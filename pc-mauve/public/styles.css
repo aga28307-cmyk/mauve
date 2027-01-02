@@ -105,8 +105,6 @@ button {
 
 .inset-group {
   background: var(--mauve-surface);
-  backdrop-filter: blur(var(--mauve-blur));
-  -webkit-backdrop-filter: blur(var(--mauve-blur));
   border: 1px solid var(--mauve-border);
   border-radius: var(--mauve-radius-card);
   overflow: hidden;
@@ -1843,3 +1841,41 @@ html[data-winter="false"] .winter-tree-icon {
     font-size: 24px;
   }
 }
+
+/* ===== v1.5.0 GPU & Battery Optimization (#56, #91, #92) ===== */
+.movie-card {
+  content-visibility: auto;
+  contain-intrinsic-size: 168px 296px;
+}
+
+.card {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+[data-perf="eco"] {
+  --mauve-blur: 0px;
+}
+
+[data-perf="eco"] body::before,
+[data-perf="eco"] #winterSnowCanvas {
+  display: none !important;
+}
+
+[data-perf="eco"] .sidebar,
+[data-perf="eco"] .mini-player,
+[data-perf="eco"] .modal-backdrop,
+[data-perf="eco"] .editorial-hero-bar {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+[data-perf="eco"] .movie-card,
+[data-perf="eco"] .editorial-shelf-card,
+[data-perf="eco"] .editorial-continue-card,
+[data-perf="eco"] .inset-row,
+[data-perf="eco"] .btn-primary,
+[data-perf="eco"] .btn-secondary {
+  transition: none !important;
+}
+

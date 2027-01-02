@@ -1,14 +1,19 @@
 #import "MVImageLoader.h"
 #import "MVNetwork.h"
 #import <ImageIO/ImageIO.h>
+#import <CommonCrypto/CommonDigest.h>
 
-// 28 MB byte ceiling for decoded bitmaps on 512 MB iPad mini 1
+// 28 MB RAM ceiling (16 MB in Low Power Mode) + 48 MB LRU L2 disk cache (#63, #64, #91)
 static const NSUInteger kMVImageCacheCostLimit = 28U * 1024U * 1024U;
+static const NSUInteger kMVImageCacheLowPowerCostLimit = 16U * 1024U * 1024U;
 static const NSUInteger kMVImageCacheCountLimit = 120U;
+static const unsigned long long kMVDiskCacheQuotaBytes = 48ULL * 1024ULL * 1024ULL;
 
 @interface MVImageLoader ()
 @property (nonatomic, strong) NSCache<NSString *, UIImage *> *cache;
 @property (nonatomic, strong) NSOperationQueue *decodeQueue;
+@property (nonatomic, strong) dispatch_queue_t diskQueue;
+@property (nonatomic, copy) NSString *diskCacheDir;
 @property (nonatomic, assign) CGFloat screenScale;
 @end
 
@@ -28,13 +33,25 @@ static const NSUInteger kMVImageCacheCountLimit = 120U;
     if (self) {
         _cache = [[NSCache alloc] init];
         _cache.countLimit = kMVImageCacheCountLimit;
-        _cache.totalCostLimit = kMVImageCacheCostLimit;
+        _cache.totalCostLimit = [self effectiveRamCostLimit];
 
         _decodeQueue = [[NSOperationQueue alloc] init];
         _decodeQueue.name = @"com.alex.mauve.imgdecode";
         _decodeQueue.maxConcurrentOperationCount = 2;
         if ([_decodeQueue respondsToSelector:@selector(setQualityOfService:)]) {
             _decodeQueue.qualityOfService = NSQualityOfServiceUtility;
+        }
+
+        _diskQueue = dispatch_queue_create("com.alex.mauve.imgdisk", DISPATCH_QUEUE_SERIAL);
+        NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+        _diskCacheDir = [caches stringByAppendingPathComponent:@"mv_posters"];
+        if (_diskCacheDir.length > 0) {
+            [[NSFileManager defaultManager] createDirectoryAtPath:_diskCacheDir
+                                      withIntermediateDirectories:YES
+                                                       attributes:nil
+                                                            error:nil];
+            NSURL *dirURL = [NSURL fileURLWithPath:_diskCacheDir];
+            [dirURL setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
         }
 
         if ([NSThread isMainThread]) {
@@ -47,10 +64,21 @@ static const NSUInteger kMVImageCacheCountLimit = 120U;
             _screenScale = sc;
         }
 
-        [[NSNotificationCenter defaultCenter] addObserver:self
-                                                 selector:@selector(handleMemoryWarning:)
-                                                     name:UIApplicationDidReceiveMemoryWarningNotification
-                                                   object:nil];
+        NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+        [nc addObserver:self
+               selector:@selector(handleMemoryWarning:)
+                   name:UIApplicationDidReceiveMemoryWarningNotification
+                 object:nil];
+        [nc addObserver:self
+               selector:@selector(handleEnterBackground:)
+                   name:UIApplicationDidEnterBackgroundNotification
+                 object:nil];
+        if ([[NSProcessInfo processInfo] respondsToSelector:@selector(isLowPowerModeEnabled)]) {
+            [nc addObserver:self
+                   selector:@selector(handlePowerStateChanged:)
+                       name:NSProcessInfoPowerStateDidChangeNotification
+                     object:nil];
+        }
     }
     return self;
 }
@@ -59,22 +87,107 @@ static const NSUInteger kMVImageCacheCountLimit = 120U;
     [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
+- (BOOL)isLowPowerMode {
+    NSProcessInfo *pi = [NSProcessInfo processInfo];
+    if ([pi respondsToSelector:@selector(isLowPowerModeEnabled)]) {
+        return pi.lowPowerModeEnabled;
+    }
+    return NO;
+}
+
+- (NSUInteger)effectiveRamCostLimit {
+    return [self isLowPowerMode] ? kMVImageCacheLowPowerCostLimit : kMVImageCacheCostLimit;
+}
+
+- (void)handlePowerStateChanged:(NSNotification *)note {
+    (void)note;
+    self.cache.totalCostLimit = [self effectiveRamCostLimit];
+    if ([self isLowPowerMode]) {
+        [self.cache removeAllObjects];
+    }
+}
+
 - (void)handleMemoryWarning:(NSNotification *)note {
     (void)note;
     [self.cache removeAllObjects];
+}
+
+- (void)handleEnterBackground:(NSNotification *)note {
+    (void)note;
+    [self pruneDiskCacheAsync];
+}
+
+- (NSString *)diskPathForKey:(NSString *)cacheKey {
+    if (self.diskCacheDir.length == 0 || cacheKey.length == 0) return nil;
+    NSData *utf8 = [cacheKey dataUsingEncoding:NSUTF8StringEncoding];
+    unsigned char digest[CC_SHA1_DIGEST_LENGTH];
+    CC_SHA1(utf8.bytes, (CC_LONG)utf8.length, digest);
+    NSMutableString *hex = [NSMutableString stringWithCapacity:CC_SHA1_DIGEST_LENGTH * 2];
+    for (int i = 0; i < CC_SHA1_DIGEST_LENGTH; i++) {
+        [hex appendFormat:@"%02x", digest[i]];
+    }
+    return [self.diskCacheDir stringByAppendingPathComponent:[hex stringByAppendingString:@".jpg"]];
+}
+
+- (void)pruneDiskCacheAsync {
+    NSString *dir = self.diskCacheDir;
+    if (dir.length == 0) return;
+    dispatch_async(self.diskQueue, ^{
+        @autoreleasepool {
+            NSFileManager *fm = [NSFileManager defaultManager];
+            NSURL *dirURL = [NSURL fileURLWithPath:dir];
+            NSArray<NSString *> *keys = @[NSURLContentAccessDateKey, NSURLFileSizeKey];
+            NSArray<NSURL *> *files = [fm contentsOfDirectoryAtURL:dirURL
+                                        includingPropertiesForKeys:keys
+                                                           options:NSDirectoryEnumerationSkipsHiddenFiles
+                                                             error:nil];
+            if (files.count == 0) return;
+            unsigned long long total = 0;
+            NSMutableArray<NSDictionary *> *entries = [NSMutableArray arrayWithCapacity:files.count];
+            for (NSURL *u in files) {
+                NSNumber *sizeNum = nil;
+                NSDate *accessDate = nil;
+                [u getResourceValue:&sizeNum forKey:NSURLFileSizeKey error:nil];
+                [u getResourceValue:&accessDate forKey:NSURLContentAccessDateKey error:nil];
+                unsigned long long sz = sizeNum ? sizeNum.unsignedLongLongValue : 0ULL;
+                total += sz;
+                [entries addObject:@{
+                    @"url": u,
+                    @"size": @(sz),
+                    @"date": accessDate ?: [NSDate distantPast]
+                }];
+            }
+            if (total <= kMVDiskCacheQuotaBytes) return;
+            [entries sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+                return [a[@"date"] compare:b[@"date"]];
+            }];
+            unsigned long long target = (unsigned long long)(kMVDiskCacheQuotaBytes * 0.75);
+            for (NSDictionary *e in entries) {
+                if (total <= target) break;
+                NSURL *u = e[@"url"];
+                unsigned long long sz = [e[@"size"] unsignedLongLongValue];
+                if ([fm removeItemAtURL:u error:nil]) {
+                    total = (total >= sz) ? (total - sz) : 0;
+                }
+            }
+        }
+    });
 }
 
 - (UIImage *)decodeAndDownsampleData:(NSData *)data toSize:(CGSize)targetSize {
     if (data.length == 0) return nil;
     CGFloat scale = self.screenScale > 0 ? self.screenScale : 1.0;
     CGFloat maxPointDim = MAX(targetSize.width, targetSize.height);
+    NSUInteger maxCap = [self isLowPowerMode] ? 360U : 720U;
     NSUInteger maxPixelSize = (maxPointDim > 0)
         ? (NSUInteger)ceil(maxPointDim * scale)
-        : 480U;
+        : 420U;
     if (maxPixelSize < 64U) maxPixelSize = 64U;
-    if (maxPixelSize > 900U) maxPixelSize = 900U;
+    if (maxPixelSize > maxCap) maxPixelSize = maxCap;
 
-    CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
+    // kCGImageSourceShouldCache = NO enables pure DCT subsampling without full RGBA decode (#63)
+    NSDictionary *srcOpts = @{ (id)kCGImageSourceShouldCache: @NO };
+    CGImageSourceRef source = CGImageSourceCreateWithData((__bridge CFDataRef)data, (__bridge CFDictionaryRef)srcOpts);
     if (!source) {
         return [UIImage imageWithData:data scale:scale];
     }
@@ -125,6 +238,37 @@ static const NSUInteger kMVImageCacheCountLimit = 120U;
         return nil;
     }
 
+    // Fast L2 disk cache check using mmap (#64)
+    NSString *diskPath = [self diskPathForKey:cacheKey];
+    if (diskPath.length > 0 && [[NSFileManager defaultManager] fileExistsAtPath:diskPath]) {
+        [self.decodeQueue addOperationWithBlock:^{
+            @autoreleasepool {
+                NSData *mapped = [NSData dataWithContentsOfFile:diskPath
+                                                        options:NSDataReadingMappedIfSafe
+                                                          error:nil];
+                UIImage *diskImg = [self decodeAndDownsampleData:mapped toSize:targetSize];
+                if (diskImg) {
+                    NSUInteger cost = [self estimatedCostForImage:diskImg];
+                    [self.cache setObject:diskImg forKey:cacheKey cost:cost];
+                    // Touch access date for LRU accounting
+                    [[NSFileManager defaultManager] setAttributes:@{ NSFileModificationDate: [NSDate date] }
+                                                     ofItemAtPath:diskPath
+                                                            error:nil];
+                    if (completion) {
+                        dispatch_async(dispatch_get_main_queue(), ^{ completion(diskImg); });
+                    }
+                    return;
+                }
+                // Corrupt disk file -> remove and fall through to network
+                [[NSFileManager defaultManager] removeItemAtPath:diskPath error:nil];
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [self loadImageURL:urlString targetSize:targetSize completion:completion];
+                });
+            }
+        }];
+        return nil;
+    }
+
     NSDictionary *headers = @{ @"Referer": @"https://www.kinopoisk.ru/" };
     __block __weak NSURLSessionDataTask *weakTask = nil;
     NSURLSessionDataTask *task = [[MVNetwork shared] GET:urlString headers:headers timeout:15.0 completion:^(NSData *data, NSHTTPURLResponse *resp, NSError *error) {
@@ -156,6 +300,15 @@ static const NSUInteger kMVImageCacheCountLimit = 120U;
                 if (finalImg) {
                     NSUInteger cost = [self estimatedCostForImage:finalImg];
                     [self.cache setObject:finalImg forKey:cacheKey cost:cost];
+                    // Persist pre-downsampled opaque JPEG to L2 disk cache (#64)
+                    if (diskPath.length > 0) {
+                        NSData *jpeg = UIImageJPEGRepresentation(finalImg, 0.82f);
+                        if (jpeg.length > 0) {
+                            dispatch_async(self.diskQueue, ^{
+                                [jpeg writeToFile:diskPath atomically:YES];
+                            });
+                        }
+                    }
                 }
                 if (completion) {
                     dispatch_async(dispatch_get_main_queue(), ^{

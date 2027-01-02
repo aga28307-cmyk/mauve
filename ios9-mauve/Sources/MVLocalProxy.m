@@ -1,4 +1,5 @@
 #import "MVLocalProxy.h"
+#import <UIKit/UIKit.h>
 #import "MVLog.h"
 #import "MVNetwork.h"
 #import "MVHLSRewriter.h"
@@ -8,6 +9,7 @@
 #import "GCDWebServerDataResponse.h"
 
 static const NSUInteger kMVMaxHlsMetaEntries = 2000;
+static const NSUInteger kMVLookaheadMaxBytes = 12U * 1024U * 1024U;
 
 @interface MVLocalProxy ()
 @property (nonatomic, strong) GCDWebServer *server;
@@ -16,6 +18,14 @@ static const NSUInteger kMVMaxHlsMetaEntries = 2000;
 @property (nonatomic, copy, readwrite) NSString *startErrorMessage;
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSArray<NSString *> *> *audioMeta;
 @property (nonatomic, strong) NSMutableArray<NSString *> *audioMetaOrder;
+// 1-step HLS segment lookahead with request coalescing (#72)
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *nextSegByUrl;
+@property (nonatomic, copy) NSString *prefetchedSegUrl;
+@property (nonatomic, strong) NSData *prefetchedSegData;
+@property (nonatomic, copy) NSString *prefetchedSegContentType;
+@property (nonatomic, copy) NSString *inflightPrefetchUrl;
+@property (nonatomic, strong) NSURLSessionDataTask *inflightPrefetchTask;
+@property (nonatomic, strong) NSMutableArray<GCDWebServerCompletionBlock> *inflightWaiters;
 @end
 
 @implementation MVLocalProxy
@@ -34,8 +44,125 @@ static const NSUInteger kMVMaxHlsMetaEntries = 2000;
     if (self) {
         _audioMeta = [NSMutableDictionary dictionary];
         _audioMetaOrder = [NSMutableArray array];
+        _nextSegByUrl = [NSMutableDictionary dictionary];
+        _inflightWaiters = [NSMutableArray array];
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(clearLookaheadCache)
+                                                     name:UIApplicationDidReceiveMemoryWarningNotification
+                                                   object:nil];
     }
     return self;
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+
+- (void)clearLookaheadCache {
+    @synchronized(self.nextSegByUrl) {
+        self.prefetchedSegUrl = nil;
+        self.prefetchedSegData = nil;
+        self.prefetchedSegContentType = nil;
+        [self.inflightPrefetchTask cancel];
+        self.inflightPrefetchTask = nil;
+        self.inflightPrefetchUrl = nil;
+        NSArray<GCDWebServerCompletionBlock> *waiters = [self.inflightWaiters copy];
+        [self.inflightWaiters removeAllObjects];
+        for (GCDWebServerCompletionBlock cb in waiters) {
+            cb([GCDWebServerResponse responseWithStatusCode:502]);
+        }
+    }
+}
+
+- (void)indexVariantSegmentsFromText:(NSString *)text baseURL:(NSURL *)baseURL {
+    if (text.length == 0 || !baseURL) return;
+    NSArray<NSString *> *lines = [text componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]];
+    NSMutableArray<NSString *> *segUrls = [NSMutableArray array];
+    for (NSString *raw in lines) {
+        NSString *line = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (line.length == 0 || [line hasPrefix:@"#"]) continue;
+        NSURL *abs = [NSURL URLWithString:line relativeToURL:baseURL];
+        NSString *absStr = abs.absoluteString;
+        if (absStr.length > 0 && [self isAllowedUpstreamURL:absStr] && ![[abs.path lowercaseString] hasSuffix:@".m3u8"]) {
+            [segUrls addObject:absStr];
+        }
+    }
+    if (segUrls.count < 2) return;
+    @synchronized(self.nextSegByUrl) {
+        if (self.nextSegByUrl.count > 1200) {
+            [self.nextSegByUrl removeAllObjects];
+        }
+        for (NSUInteger i = 0; i + 1 < segUrls.count; i++) {
+            self.nextSegByUrl[segUrls[i]] = segUrls[i + 1];
+        }
+    }
+}
+
+- (void)prefetchNextSegmentAfter:(NSString *)currentSegUrl headers:(NSDictionary<NSString *, NSString *> *)headers {
+    NSString *nextUrl = nil;
+    @synchronized(self.nextSegByUrl) {
+        nextUrl = self.nextSegByUrl[currentSegUrl];
+        if (nextUrl.length == 0) return;
+        if ([nextUrl isEqualToString:self.prefetchedSegUrl] && self.prefetchedSegData.length > 0) return;
+        if ([nextUrl isEqualToString:self.inflightPrefetchUrl]) return;
+
+        // Cancel stale lookahead on seek
+        [self.inflightPrefetchTask cancel];
+        self.inflightPrefetchTask = nil;
+        self.inflightPrefetchUrl = nextUrl;
+    }
+
+    __weak typeof(self) weakSelf = self;
+    NSURLSessionDataTask *task = [[MVNetwork shared] GET:nextUrl headers:headers timeout:20.0 completion:^(NSData *data, NSHTTPURLResponse *resp, NSError *error) {
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+
+        NSString *ct = @"video/mp2t";
+        if (resp) {
+            for (NSString *k in resp.allHeaderFields) {
+                if ([k caseInsensitiveCompare:@"Content-Type"] == NSOrderedSame) {
+                    NSString *val = [resp.allHeaderFields[k] description];
+                    if (val.length > 0) ct = val;
+                    break;
+                }
+            }
+        }
+        BOOL ok = (!error && resp && resp.statusCode >= 200 && resp.statusCode < 300 && data.length > 0 && data.length <= kMVLookaheadMaxBytes);
+
+        NSArray<GCDWebServerCompletionBlock> *waiters = nil;
+        @synchronized(strongSelf.nextSegByUrl) {
+            if (![strongSelf.inflightPrefetchUrl isEqualToString:nextUrl]) {
+                return;
+            }
+            strongSelf.inflightPrefetchTask = nil;
+            strongSelf.inflightPrefetchUrl = nil;
+            waiters = [strongSelf.inflightWaiters copy];
+            [strongSelf.inflightWaiters removeAllObjects];
+            if (ok && waiters.count == 0) {
+                strongSelf.prefetchedSegUrl = nextUrl;
+                strongSelf.prefetchedSegData = data;
+                strongSelf.prefetchedSegContentType = ct;
+            }
+        }
+
+        for (GCDWebServerCompletionBlock cb in waiters) {
+            if (ok) {
+                GCDWebServerDataResponse *r = [GCDWebServerDataResponse responseWithData:data contentType:ct];
+                r.cacheControlMaxAge = 0;
+                cb(r);
+            } else {
+                cb([GCDWebServerResponse responseWithStatusCode:502]);
+            }
+        }
+    }];
+
+    @synchronized(self.nextSegByUrl) {
+        if ([self.inflightPrefetchUrl isEqualToString:nextUrl]) {
+            self.inflightPrefetchTask = task;
+        } else {
+            [task cancel];
+        }
+    }
 }
 
 - (void)registerAudioNames:(NSArray<NSString *> *)names forRawHls:(NSString *)rawHls {
@@ -209,6 +336,7 @@ static const NSUInteger kMVMaxHlsMetaEntries = 2000;
             NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
             if (!text) text = [[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding];
             NSURL *baseURL = resp.URL ?: [NSURL URLWithString:upstreamStr];
+            [self indexVariantSegmentsFromText:text ?: @"" baseURL:baseURL];
             NSString *rewritten = [MVHLSRewriter rewriteVariant:text ?: @"" base:baseURL];
             NSData *outData = [rewritten dataUsingEncoding:NSUTF8StringEncoding] ?: [NSData data];
             GCDWebServerDataResponse *outResp = [GCDWebServerDataResponse responseWithData:outData
@@ -236,6 +364,33 @@ static const NSUInteger kMVMaxHlsMetaEntries = 2000;
         NSString *rangeHdr = request.headers[@"Range"] ?: request.headers[@"range"];
         if (rangeHdr.length > 0) {
             segHeaders[@"Range"] = rangeHdr;
+        } else {
+            // Fast path: serve from 1-step lookahead cache or coalesce onto in-flight prefetch (#72)
+            NSData *hitData = nil;
+            NSString *hitCt = nil;
+            BOOL coalesced = NO;
+            @synchronized(self.nextSegByUrl) {
+                if ([upstreamStr isEqualToString:self.prefetchedSegUrl] && self.prefetchedSegData.length > 0) {
+                    hitData = self.prefetchedSegData;
+                    hitCt = self.prefetchedSegContentType ?: @"video/mp2t";
+                    self.prefetchedSegUrl = nil;
+                    self.prefetchedSegData = nil;
+                    self.prefetchedSegContentType = nil;
+                } else if ([upstreamStr isEqualToString:self.inflightPrefetchUrl]) {
+                    [self.inflightWaiters addObject:[completion copy]];
+                    coalesced = YES;
+                }
+            }
+            if (hitData.length > 0) {
+                GCDWebServerDataResponse *cachedResp = [GCDWebServerDataResponse responseWithData:hitData contentType:hitCt];
+                cachedResp.cacheControlMaxAge = 0;
+                completion(cachedResp);
+                [self prefetchNextSegmentAfter:upstreamStr headers:upstreamHeaders];
+                return;
+            }
+            if (coalesced) {
+                return;
+            }
         }
 
         [[MVNetwork shared] GET:upstreamStr headers:segHeaders timeout:25.0 completion:^(NSData *data, NSHTTPURLResponse *resp, NSError *error) {
@@ -267,6 +422,9 @@ static const NSUInteger kMVMaxHlsMetaEntries = 2000;
             }
             outResp.cacheControlMaxAge = 0;
             completion(outResp);
+            if (rangeHdr.length == 0 && outResp.statusCode == 200) {
+                [self prefetchNextSegmentAfter:upstreamStr headers:upstreamHeaders];
+            }
         }];
         return;
     }

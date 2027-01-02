@@ -31,6 +31,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.example.kinopoisk.ui.theme.CinemaTheme
+import com.example.kinopoisk.ui.theme.LocalPerformanceTier
+import com.example.kinopoisk.ui.theme.PerformanceTier
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -309,29 +311,40 @@ fun WinterSnowfallOverlay(
     modifier: Modifier = Modifier
 ) {
     if (!enabled) return
+    val perfTier = LocalPerformanceTier.current
+    // In Eco mode skip continuous frame-loop snowfall (keep static festive Christmas tree only)
+    if (perfTier == PerformanceTier.ECO) return
 
     val isDark = CinemaTheme.colors.isDark
     val isPreview = LocalInspectionMode.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val isBalanced = perfTier == PerformanceTier.BALANCED
 
     val elapsedSeconds = remember { mutableFloatStateOf(if (isPreview) 4.2f else 0f) }
 
-    LaunchedEffect(enabled, isPreview, lifecycleOwner) {
+    LaunchedEffect(enabled, isPreview, lifecycleOwner, isBalanced) {
         if (isPreview) return@LaunchedEffect
+        val minStepNanos = if (isBalanced) 32_000_000L else 0L // ~30 FPS in Balanced, 60 FPS in High
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             var lastNanos = 0L
             while (true) {
                 withFrameNanos { frameNanos ->
-                    if (lastNanos != 0L) {
-                        elapsedSeconds.floatValue += (frameNanos - lastNanos) / 1_000_000_000f
+                    if (lastNanos == 0L) {
+                        lastNanos = frameNanos
+                    } else {
+                        val delta = frameNanos - lastNanos
+                        if (delta >= minStepNanos) {
+                            elapsedSeconds.floatValue += delta / 1_000_000_000f
+                            lastNanos = frameNanos
+                        }
                     }
-                    lastNanos = frameNanos
                 }
             }
         }
     }
 
     val baseFlakeColor = if (isDark) Color(0xFFF7EFF3) else Color(0xFF8B6F7F)
+    val particleStride = if (isBalanced) 2 else 1
 
     Box(
         modifier = modifier
@@ -340,8 +353,9 @@ fun WinterSnowfallOverlay(
                 val w = size.width
                 val h = size.height
                 val haloThresholdPx = 2.6.dp.toPx()
-                val cached = ArrayList<CachedSnowflake>(DefaultSnowflakes.size)
-                for (i in DefaultSnowflakes.indices) {
+                val cached = ArrayList<CachedSnowflake>(DefaultSnowflakes.size / particleStride + 1)
+                var i = 0
+                while (i < DefaultSnowflakes.size) {
                     val flake = DefaultSnowflakes[i]
                     val r = flake.radiusDp.dp.toPx()
                     cached.add(
@@ -357,10 +371,11 @@ fun WinterSnowfallOverlay(
                             color = baseFlakeColor.copy(alpha = flake.alpha),
                             haloColor = baseFlakeColor.copy(alpha = flake.alpha * 0.24f),
                             crystalStrokePx = (r * 0.34f).coerceAtLeast(1f),
-                            crystalline = flake.crystalline,
-                            hasHalo = r >= haloThresholdPx
+                            crystalline = flake.crystalline && !isBalanced,
+                            hasHalo = r >= haloThresholdPx && !isBalanced
                         )
                     )
+                    i += particleStride
                 }
 
                 onDrawBehind {

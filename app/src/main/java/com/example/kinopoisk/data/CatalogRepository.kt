@@ -8,12 +8,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.File
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class CatalogRepository(
-    private val httpClient: OkHttpClient = defaultHttpClient()
+    private val httpClient: OkHttpClient = defaultHttpClient(),
+    private val cacheDir: File? = null
 ) {
     private val moshi = Moshi.Builder().build()
     private val anyListAdapter = moshi.adapter<List<Any?>>(
@@ -24,12 +27,136 @@ class CatalogRepository(
     )
 
     private val detailCache = java.util.concurrent.ConcurrentHashMap<String, CatalogMovie>()
+    private val detailTimestamps = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val liveRecCache = java.util.concurrent.ConcurrentHashMap<String, LiveRecommendationsPayload>()
+    private val diskCacheLoaded = AtomicBoolean(false)
+    private val diskCacheLock = Any()
 
     data class LiveRecommendationsPayload(
         val candidates: List<CatalogMovie>,
         val reasonHints: Map<String, String>
     )
+
+    private data class WikidataEnrichment(
+        val cast: List<MovieCastMember> = emptyList(),
+        val genres: List<String> = emptyList(),
+        val country: String = "",
+        val duration: String = "",
+        val ruWikiTitle: String = ""
+    )
+
+    /**
+     * Loads persistent enriched movie metadata from disk cache into RAM (#5) so Favorites,
+     * Wishlist, History, and Detail cards open instantly even offline.
+     */
+    suspend fun warmDiskCache() = withContext(Dispatchers.IO) {
+        ensureDiskCacheLoaded()
+    }
+
+    private fun ensureDiskCacheLoaded() {
+        val dir = cacheDir ?: return
+        if (!diskCacheLoaded.compareAndSet(false, true)) return
+        runCatching {
+            val file = File(dir, ENRICHED_CACHE_FILE_NAME)
+            if (!file.exists() || file.length() == 0L || file.length() > MAX_DISK_CACHE_BYTES) return
+            val rawList = anyListAdapter.fromJson(file.readText(StandardCharsets.UTF_8)) ?: return
+            for (item in rawList) {
+                val map = item as? Map<*, *> ?: continue
+                val movie = decodeCachedMovie(map) ?: continue
+                if (!isStubMovie(movie)) {
+                    val ts = (map["enrichedAtMs"] as? Number)?.toLong() ?: 0L
+                    detailCache.putIfAbsent(movie.kpId, movie)
+                    detailTimestamps.putIfAbsent(movie.kpId, ts)
+                }
+            }
+        }
+    }
+
+    private fun persistDiskCache() {
+        val dir = cacheDir ?: return
+        synchronized(diskCacheLock) {
+            runCatching {
+                val now = System.currentTimeMillis()
+                val entries = detailCache.entries
+                    .asSequence()
+                    .filter { !isStubMovie(it.value) }
+                    .map { (kpId, movie) ->
+                        val ts = detailTimestamps[kpId] ?: now
+                        ts to encodeCachedMovie(movie, ts)
+                    }
+                    .sortedByDescending { it.first }
+                    .take(MAX_DISK_CACHE_ENTRIES)
+                    .map { it.second }
+                    .toList()
+                val payload = anyListAdapter.toJson(entries)
+                val target = File(dir, ENRICHED_CACHE_FILE_NAME)
+                val tmp = File(dir, "$ENRICHED_CACHE_FILE_NAME.tmp")
+                tmp.writeText(payload, StandardCharsets.UTF_8)
+                if (!tmp.renameTo(target)) {
+                    target.writeText(payload, StandardCharsets.UTF_8)
+                    tmp.delete()
+                }
+            }
+        }
+    }
+
+    private fun encodeCachedMovie(movie: CatalogMovie, enrichedAtMs: Long): Map<String, Any?> {
+        return mapOf(
+            "kpId" to movie.kpId,
+            "title" to movie.title,
+            "originalTitle" to movie.originalTitle,
+            "year" to movie.year,
+            "ratingKp" to movie.ratingKp,
+            "mediaType" to movie.mediaType.name,
+            "genres" to movie.genres,
+            "country" to movie.country,
+            "duration" to movie.duration,
+            "posterUrl" to movie.posterUrl,
+            "backdropUrl" to movie.backdropUrl,
+            "synopsis" to movie.synopsis,
+            "cast" to movie.cast.map { member ->
+                mapOf(
+                    "name" to member.name,
+                    "role" to member.role,
+                    "photoUrl" to member.photoUrl
+                )
+            },
+            "enrichedAtMs" to enrichedAtMs
+        )
+    }
+
+    private fun decodeCachedMovie(map: Map<*, *>): CatalogMovie? {
+        val kpId = (map["kpId"] as? String)?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        val title = (map["title"] as? String)?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        val mediaType = (map["mediaType"] as? String)?.let { raw ->
+            runCatching { MediaType.valueOf(raw) }.getOrNull()
+        } ?: MediaType.FILM
+        val genres = (map["genres"] as? List<*>)?.mapNotNull { (it as? String)?.trim()?.takeIf(String::isNotBlank) }.orEmpty()
+        val cast = (map["cast"] as? List<*>)?.mapNotNull { entry ->
+            val c = entry as? Map<*, *> ?: return@mapNotNull null
+            val name = (c["name"] as? String)?.trim()?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+            MovieCastMember(
+                name = name,
+                role = (c["role"] as? String)?.trim().orEmpty(),
+                photoUrl = (c["photoUrl"] as? String)?.trim().orEmpty()
+            )
+        }.orEmpty()
+        return CatalogMovie(
+            kpId = kpId,
+            title = title,
+            originalTitle = (map["originalTitle"] as? String)?.trim().orEmpty(),
+            year = (map["year"] as? Number)?.toInt() ?: 0,
+            ratingKp = (map["ratingKp"] as? Number)?.toDouble()?.takeIf { !it.isNaN() } ?: 0.0,
+            mediaType = mediaType,
+            genres = genres,
+            country = (map["country"] as? String)?.trim().orEmpty(),
+            duration = (map["duration"] as? String)?.trim().orEmpty(),
+            posterUrl = (map["posterUrl"] as? String)?.trim().orEmpty().ifBlank { CatalogMovie.defaultPosterUrl(kpId) },
+            backdropUrl = (map["backdropUrl"] as? String)?.trim().orEmpty(),
+            synopsis = (map["synopsis"] as? String)?.trim().orEmpty(),
+            cast = cast
+        )
+    }
 
     fun getAllCuratedMovies(): List<CatalogMovie> = CuratedKinopoiskCatalog.map(::withCuratedCast)
 
@@ -68,44 +195,87 @@ class CatalogRepository(
     }
 
     /**
-     * Enriches any movie (curated or live-searched) with real cast portraits and
-     * Russian synopsis via Wikidata (P2603 = Kinopoisk ID) + Wikipedia summary.
+     * Enriches any movie (curated or live-searched) with real cast portraits, director,
+     * genres, country, runtime, and exact Russian Wikipedia synopsis via a single unified
+     * Wikidata (P2603) SPARQL query + persistent stale-while-revalidate disk cache (#5, #6).
      */
     suspend fun fetchMovieDetails(movie: CatalogMovie): CatalogMovie = withContext(Dispatchers.IO) {
+        ensureDiskCacheLoaded()
         val base = withCuratedCast(movie)
-        detailCache[base.kpId]?.takeUnless(::isStubMovie)?.let { cached ->
-            if (cached.cast.isNotEmpty() && !isPlaceholderSynopsis(cached.synopsis)) {
-                return@withContext if (isStubMovie(base)) {
-                    cached
-                } else {
-                    base.copy(
-                        cast = base.cast.ifEmpty { cached.cast },
-                        synopsis = if (isPlaceholderSynopsis(base.synopsis)) cached.synopsis else base.synopsis
-                    )
-                }
-            }
+        val now = System.currentTimeMillis()
+        val cached = detailCache[base.kpId]?.takeUnless(::isStubMovie)
+        val cachedAgeMs = now - (detailTimestamps[base.kpId] ?: 0L)
+        if (cached != null &&
+            cachedAgeMs in 0L..ENRICHED_CACHE_TTL_MS &&
+            cached.cast.isNotEmpty() &&
+            !isPlaceholderSynopsis(cached.synopsis)
+        ) {
+            return@withContext mergeEnrichedMovie(base, cached)
         }
 
-        val fetchedCast = if (base.cast.size >= 4) {
-            base.cast
+        val needsMetadata = base.cast.size < 4 ||
+            isPlaceholderSynopsis(base.synopsis) ||
+            base.country.isBlank() ||
+            base.duration.isBlank() ||
+            base.genres.isEmpty() ||
+            (base.genres.size == 1 && (base.genres[0] == "Фильм" || base.genres[0] == "Сериал"))
+
+        val wd = if (needsMetadata) queryWikidataEnrichment(base.kpId) else WikidataEnrichment()
+
+        val mergedCast = if (base.cast.size >= 4) {
+            val existingNames = base.cast.map { it.name.lowercase() }.toSet()
+            val directors = wd.cast.filter { it.role == "Режиссёр" && it.name.lowercase() !in existingNames }
+            (directors + base.cast).take(12)
         } else {
-            queryWikidataCast(base.kpId).ifEmpty { base.cast }
+            wd.cast.ifEmpty { base.cast }
         }
 
         val enrichedSynopsis = if (isPlaceholderSynopsis(base.synopsis)) {
-            queryRussianWikipediaSynopsis(base.title, base.year).ifBlank { base.synopsis }
+            queryRussianWikipediaSynopsis(
+                title = base.title,
+                year = base.year,
+                exactRuWikiTitle = wd.ruWikiTitle
+            ).ifBlank { cached?.synopsis?.takeUnless(::isPlaceholderSynopsis) ?: base.synopsis }
         } else {
             base.synopsis
         }
 
+        val mergedGenres = when {
+            base.genres.isNotEmpty() &&
+                !(base.genres.size == 1 && (base.genres[0] == "Фильм" || base.genres[0] == "Сериал")) -> base.genres
+            wd.genres.isNotEmpty() -> wd.genres
+            else -> cached?.genres?.takeIf { it.isNotEmpty() } ?: base.genres
+        }
+
         val enriched = base.copy(
-            cast = fetchedCast,
-            synopsis = enrichedSynopsis
+            cast = mergedCast.ifEmpty { cached?.cast.orEmpty() },
+            synopsis = enrichedSynopsis,
+            genres = mergedGenres,
+            country = base.country.ifBlank { wd.country.ifBlank { cached?.country.orEmpty() } },
+            duration = base.duration.ifBlank { wd.duration.ifBlank { cached?.duration.orEmpty() } }
         )
+
         if (!isStubMovie(enriched)) {
             detailCache[base.kpId] = enriched
+            detailTimestamps[base.kpId] = now
+            persistDiskCache()
         }
         enriched
+    }
+
+    private fun mergeEnrichedMovie(base: CatalogMovie, cached: CatalogMovie): CatalogMovie {
+        if (isStubMovie(base)) return cached
+        return base.copy(
+            cast = base.cast.ifEmpty { cached.cast },
+            synopsis = if (isPlaceholderSynopsis(base.synopsis)) cached.synopsis else base.synopsis,
+            genres = if (base.genres.isEmpty() || (base.genres.size == 1 && (base.genres[0] == "Фильм" || base.genres[0] == "Сериал"))) {
+                cached.genres.ifEmpty { base.genres }
+            } else {
+                base.genres
+            },
+            country = base.country.ifBlank { cached.country },
+            duration = base.duration.ifBlank { cached.duration }
+        )
     }
 
     private fun isPlaceholderSynopsis(synopsis: String): Boolean {
@@ -116,62 +286,148 @@ class CatalogRepository(
             s.startsWith("Прямой запуск по ID", ignoreCase = true)
     }
 
-    private fun queryWikidataCast(kpId: String): List<MovieCastMember> {
-        if (!kpId.all(Char::isDigit)) return emptyList()
+    /**
+     * Single-roundtrip Wikidata SPARQL enrichment (#6) using UNION branches to avoid
+     * Cartesian products: fetches director (P57), cast (P161 + P18), genres (P136),
+     * country (P495), duration in minutes (P2047), and exact ruwiki sitelink.
+     */
+    private fun queryWikidataEnrichment(kpId: String): WikidataEnrichment {
+        if (!kpId.all(Char::isDigit)) return WikidataEnrichment()
         return runCatching {
             val sparql = """
-                SELECT DISTINCT ?actorLabel ?img WHERE {
+                SELECT DISTINCT ?kind ?personLabel ?img ?genreLabel ?countryLabel ?dur ?wikiTitle WHERE {
                   ?film wdt:P2603 "$kpId" .
-                  ?film wdt:P161 ?actor .
-                  OPTIONAL { ?actor wdt:P18 ?img . }
+                  {
+                    BIND("meta" AS ?kind)
+                    OPTIONAL { ?film wdt:P2047 ?dur . }
+                    OPTIONAL {
+                      ?article schema:about ?film ;
+                               schema:isPartOf <https://ru.wikipedia.org/> ;
+                               schema:name ?wikiTitle .
+                    }
+                  } UNION {
+                    BIND("genre" AS ?kind)
+                    ?film wdt:P136 ?genre .
+                  } UNION {
+                    BIND("country" AS ?kind)
+                    ?film wdt:P495 ?country .
+                  } UNION {
+                    BIND("director" AS ?kind)
+                    ?film wdt:P57 ?person .
+                    OPTIONAL { ?person wdt:P18 ?img . }
+                  } UNION {
+                    BIND("actor" AS ?kind)
+                    ?film wdt:P161 ?person .
+                    OPTIONAL { ?person wdt:P18 ?img . }
+                  }
                   SERVICE wikibase:label { bd:serviceParam wikibase:language "ru,en" . }
                 }
-                LIMIT 10
+                LIMIT 35
             """.trimIndent()
             val encoded = URLEncoder.encode(sparql, StandardCharsets.UTF_8.name())
             val req = Request.Builder()
                 .url("https://query.wikidata.org/sparql?format=json&query=$encoded")
-                .header("User-Agent", "MauveCinema/1.0 (Android)")
+                .header("User-Agent", "MauveCinema/1.5 (Android)")
                 .header("Accept", "application/sparql-results+json")
                 .build()
 
             httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return emptyList()
-                val root = anyMapAdapter.fromJson(resp.body.string()) ?: return emptyList()
-                val resultsObj = root["results"] as? Map<*, *> ?: return emptyList()
-                val bindings = resultsObj["bindings"] as? List<*> ?: return emptyList()
+                if (!resp.isSuccessful) return WikidataEnrichment()
+                val root = anyMapAdapter.fromJson(resp.body.string()) ?: return WikidataEnrichment()
+                val resultsObj = root["results"] as? Map<*, *> ?: return WikidataEnrichment()
+                val bindings = resultsObj["bindings"] as? List<*> ?: return WikidataEnrichment()
 
-                val seen = mutableSetOf<String>()
-                bindings.mapNotNull { entry ->
-                    val map = entry as? Map<*, *> ?: return@mapNotNull null
-                    val name = ((map["actorLabel"] as? Map<*, *>)?.get("value") as? String)?.trim()
-                        ?: return@mapNotNull null
-                    if (name.isBlank() || name.startsWith("Q") && name.drop(1).all(Char::isDigit)) {
-                        return@mapNotNull null
+                val directors = mutableListOf<MovieCastMember>()
+                val actors = mutableListOf<MovieCastMember>()
+                val seenPeople = mutableSetOf<String>()
+                val genres = linkedSetOf<String>()
+                val countries = linkedSetOf<String>()
+                var durationMinutes = 0
+                var ruWikiTitle = ""
+
+                fun str(map: Map<*, *>, key: String): String =
+                    ((map[key] as? Map<*, *>)?.get("value") as? String)?.trim().orEmpty()
+
+                fun isQid(s: String): Boolean = s.startsWith("Q") && s.drop(1).all(Char::isDigit)
+
+                for (entry in bindings) {
+                    val map = entry as? Map<*, *> ?: continue
+                    when (str(map, "kind")) {
+                        "meta" -> {
+                            val wt = str(map, "wikiTitle")
+                            if (wt.isNotBlank() && ruWikiTitle.isBlank()) ruWikiTitle = wt
+                            val durRaw = str(map, "dur").toDoubleOrNull()?.toInt() ?: 0
+                            if (durRaw in 15..600 && durationMinutes == 0) durationMinutes = durRaw
+                        }
+                        "genre" -> {
+                            val g = str(map, "genreLabel")
+                            if (g.isNotBlank() && !isQid(g) && genres.size < 4) {
+                                genres.add(g.replaceFirstChar { it.uppercaseChar() })
+                            }
+                        }
+                        "country" -> {
+                            val c = str(map, "countryLabel")
+                            if (c.isNotBlank() && !isQid(c) && countries.size < 2) {
+                                countries.add(c)
+                            }
+                        }
+                        "director", "actor" -> {
+                            val kind = str(map, "kind")
+                            val name = str(map, "personLabel")
+                            if (name.isBlank() || isQid(name)) continue
+                            if (!seenPeople.add(name.lowercase())) continue
+                            val photo = normalizeWikimediaThumb(str(map, "img"))
+                            if (kind == "director" && directors.size < 2) {
+                                directors.add(MovieCastMember(name = name, role = "Режиссёр", photoUrl = photo))
+                            } else if (kind == "actor" && actors.size < 10) {
+                                actors.add(MovieCastMember(name = name, photoUrl = photo))
+                            }
+                        }
                     }
-                    if (!seen.add(name.lowercase())) return@mapNotNull null
-                    val rawImg = ((map["img"] as? Map<*, *>)?.get("value") as? String)?.trim().orEmpty()
-                    val photoUrl = normalizeWikimediaThumb(rawImg)
-                    MovieCastMember(name = name, photoUrl = photoUrl)
                 }
+
+                val formattedDuration = when {
+                    durationMinutes <= 0 -> ""
+                    durationMinutes >= 60 -> {
+                        val h = durationMinutes / 60
+                        val m = durationMinutes % 60
+                        if (m == 0) "$h ч" else "$h ч $m мин"
+                    }
+                    else -> "$durationMinutes мин"
+                }
+
+                WikidataEnrichment(
+                    cast = (directors + actors).take(12),
+                    genres = genres.toList(),
+                    country = countries.joinToString(", "),
+                    duration = formattedDuration,
+                    ruWikiTitle = ruWikiTitle
+                )
             }
-        }.getOrDefault(emptyList())
+        }.getOrDefault(WikidataEnrichment())
     }
 
-    private fun queryRussianWikipediaSynopsis(title: String, year: Int): String {
+    private fun queryRussianWikipediaSynopsis(
+        title: String,
+        year: Int,
+        exactRuWikiTitle: String = ""
+    ): String {
         val cleanTitle = title.trim()
-        if (cleanTitle.isBlank()) return ""
+        if (cleanTitle.isBlank() && exactRuWikiTitle.isBlank()) return ""
         return runCatching {
             val queries = buildList {
-                if (year > 0) add("$cleanTitle (фильм, $year)")
-                add("$cleanTitle (фильм)")
-                add(cleanTitle)
-            }
+                if (exactRuWikiTitle.isNotBlank()) add(exactRuWikiTitle)
+                if (cleanTitle.isNotBlank()) {
+                    if (year > 0) add("$cleanTitle (фильм, $year)")
+                    add("$cleanTitle (фильм)")
+                    add(cleanTitle)
+                }
+            }.distinct()
             for (q in queries) {
                 val encoded = URLEncoder.encode(q.replace(' ', '_'), StandardCharsets.UTF_8.name())
                 val req = Request.Builder()
                     .url("https://ru.wikipedia.org/api/rest_v1/page/summary/$encoded")
-                    .header("User-Agent", "MauveCinema/1.0 (Android)")
+                    .header("User-Agent", "MauveCinema/1.5 (Android)")
                     .header("Accept", "application/json")
                     .build()
                 httpClient.newCall(req).execute().use { resp ->
@@ -994,6 +1250,11 @@ class CatalogRepository(
     }
 
     companion object {
+        private const val ENRICHED_CACHE_FILE_NAME = "mauve_catalog_enriched_v1.json"
+        private const val MAX_DISK_CACHE_ENTRIES = 240
+        private const val MAX_DISK_CACHE_BYTES = 2 * 1024 * 1024L
+        private const val ENRICHED_CACHE_TTL_MS = 7L * 24 * 60 * 60 * 1000L
+
         private val DIRECT_URL_REGEX = Regex("/(film|series)/(\\d+)", RegexOption.IGNORE_CASE)
         private const val DESKTOP_CHROME_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"

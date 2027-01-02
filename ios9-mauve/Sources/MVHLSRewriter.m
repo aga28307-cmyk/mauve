@@ -112,6 +112,41 @@
     return oneBased - 1;
 }
 
++ (long long)bandwidthInLine:(NSString *)line {
+    NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:@"(?:AVERAGE-)?BANDWIDTH=(\\d+)"
+                                                                        options:NSRegularExpressionCaseInsensitive
+                                                                          error:nil];
+    NSTextCheckingResult *m = [re firstMatchInString:line options:0 range:NSMakeRange(0, line.length)];
+    if (m && m.numberOfRanges >= 2) {
+        return [[line substringWithRange:[m rangeAtIndex:1]] longLongValue];
+    }
+    return 0;
+}
+
++ (double)frameRateInLine:(NSString *)line {
+    NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:@"FRAME-RATE=([0-9.]+)"
+                                                                        options:NSRegularExpressionCaseInsensitive
+                                                                          error:nil];
+    NSTextCheckingResult *m = [re firstMatchInString:line options:0 range:NSMakeRange(0, line.length)];
+    if (m && m.numberOfRanges >= 2) {
+        return [[line substringWithRange:[m rangeAtIndex:1]] doubleValue];
+    }
+    return 0.0;
+}
+
++ (BOOL)isUnsupportedOnIOS9Line:(NSString *)line {
+    NSString *lower = [line lowercaseString];
+    // iOS 9 / Apple A5 hardware decoder does not support HEVC, AV1, VP9, Dolby Vision, or HDR (#67, #69)
+    NSArray<NSString *> *badTokens = @[
+        @"hvc1", @"hev1", @"dvh1", @"dvhe", @"av01", @"vp09",
+        @"video-range=pq", @"video-range=hlg"
+    ];
+    for (NSString *tok in badTokens) {
+        if ([lower rangeOfString:tok].location != NSNotFound) return YES;
+    }
+    return NO;
+}
+
 + (NSString *)rewriteMaster:(NSString *)text
                    upstream:(NSURL *)upstreamURL
                  audioNames:(NSArray<NSString *> *)audioNames
@@ -119,80 +154,134 @@
                   maxHeight:(NSInteger)maxHeight {
     NSArray<NSString *> *rawLines = [text componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]];
 
-    // Pass 1: discover available audio track indices and variant heights
+    // Pass 1: collect header/media lines and structured variants so we can filter HEVC/HDR/60fps
+    // and prioritize the optimal Apple A5 H.264 720p@30fps stream first (#67, #69).
     NSMutableSet<NSNumber *> *seenAudio = [NSMutableSet set];
-    NSInteger minHeight = NSIntegerMax;
-    BOOL foundHeight = NO;
+    NSMutableArray<NSString *> *headerLines = [NSMutableArray arrayWithCapacity:rawLines.count];
+    NSMutableArray<NSDictionary *> *variants = [NSMutableArray array];
 
-    for (NSString *raw in rawLines) {
-        NSString *line = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    for (NSUInteger i = 0; i < rawLines.count; i++) {
+        NSString *line = [rawLines[i] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (line.length == 0) continue;
+        if ([line hasPrefix:@"#EXT-X-I-FRAME-STREAM-INF:"]) continue;
+
+        if ([line hasPrefix:@"#EXT-X-STREAM-INF:"]) {
+            NSString *uriLine = nil;
+            while (i + 1 < rawLines.count) {
+                i++;
+                NSString *cand = [rawLines[i] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+                if (cand.length == 0) continue;
+                uriLine = cand;
+                break;
+            }
+            if (uriLine.length > 0 && ![uriLine hasPrefix:@"#"]) {
+                NSInteger h = [self resolutionHeightInLine:line];
+                long long bw = [self bandwidthInLine:line];
+                double fps = [self frameRateInLine:line];
+                BOOL unsupported = [self isUnsupportedOnIOS9Line:line];
+                [variants addObject:@{
+                    @"inf": line,
+                    @"uri": uriLine,
+                    @"h": @(h),
+                    @"bw": @(bw),
+                    @"fps": @(fps),
+                    @"unsupported": @(unsupported)
+                }];
+            }
+            continue;
+        }
+
         if ([line hasPrefix:@"#EXT-X-MEDIA:"] && [line rangeOfString:@"TYPE=AUDIO" options:NSCaseInsensitiveSearch].location != NSNotFound) {
             NSInteger idx = [self audioIndexInMediaLine:line];
             if (idx >= 0) [seenAudio addObject:@(idx)];
-        } else if ([line hasPrefix:@"#EXT-X-STREAM-INF:"]) {
-            NSInteger h = [self resolutionHeightInLine:line];
-            if (h > 0) {
-                foundHeight = YES;
-                if (h < minHeight) minHeight = h;
-            }
         }
+        [headerLines addObject:line];
     }
 
     NSInteger effectiveAudio = (seenAudio.count == 0 || [seenAudio containsObject:@(audioIndex)]) ? audioIndex : 0;
-    NSInteger effectiveMaxH = maxHeight;
-    if (effectiveMaxH > 0 && foundHeight && effectiveMaxH < minHeight) {
-        effectiveMaxH = minHeight;
+    NSInteger effectiveMaxH = (maxHeight > 0) ? maxHeight : 720;
+
+    // Filter variants for iOS 9 / A5 hardware decoder safety (#67, #69)
+    NSMutableArray<NSDictionary *> *compatible = [NSMutableArray array];
+    for (NSDictionary *v in variants) {
+        if ([v[@"unsupported"] boolValue]) continue;
+        [compatible addObject:v];
+    }
+    if (compatible.count == 0) {
+        [compatible addObjectsFromArray:variants];
     }
 
-    // Pass 2: rewrite lines
-    NSMutableArray<NSString *> *outLines = [NSMutableArray arrayWithCapacity:rawLines.count];
-    BOOL skipNextURI = NO;
-
-    for (NSString *raw in rawLines) {
-        NSString *line = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-        if (line.length == 0) continue;
-
-        if ([line hasPrefix:@"#EXT-X-I-FRAME-STREAM-INF:"]) {
-            continue;
-        }
-
-        if ([line hasPrefix:@"#EXT-X-STREAM-INF:"]) {
-            NSInteger h = [self resolutionHeightInLine:line];
-            if (effectiveMaxH > 0 && h > effectiveMaxH) {
-                skipNextURI = YES;
-                continue;
+    // Prefer <= effectiveMaxH and <= 31 fps and <= 4.5 Mbps on Apple A5
+    NSMutableArray<NSDictionary *> *filtered = [NSMutableArray array];
+    for (NSDictionary *v in compatible) {
+        NSInteger h = [v[@"h"] integerValue];
+        double fps = [v[@"fps"] doubleValue];
+        long long bw = [v[@"bw"] longLongValue];
+        if (effectiveMaxH > 0 && h > effectiveMaxH) continue;
+        if (fps > 31.0) continue;
+        if (effectiveMaxH <= 720 && bw > 4500000LL) continue;
+        [filtered addObject:v];
+    }
+    if (filtered.count == 0 && compatible.count > 0) {
+        // Fallback: pick the gentlest compatible variant (lowest height, then lowest bandwidth)
+        NSArray<NSDictionary *> *sortedGentle = [compatible sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+            NSInteger ha = [a[@"h"] integerValue];
+            NSInteger hb = [b[@"h"] integerValue];
+            if (ha != hb) {
+                if (ha == 0) return NSOrderedDescending;
+                if (hb == 0) return NSOrderedAscending;
+                return (ha < hb) ? NSOrderedAscending : NSOrderedDescending;
             }
-            skipNextURI = NO;
-            [outLines addObject:line];
-            continue;
-        }
+            long long ba = [a[@"bw"] longLongValue];
+            long long bb = [b[@"bw"] longLongValue];
+            if (ba == bb) return NSOrderedSame;
+            return (ba < bb) ? NSOrderedAscending : NSOrderedDescending;
+        }];
+        [filtered addObject:sortedGentle.firstObject];
+    }
 
-        if ([line hasPrefix:@"#"]) {
-            if ([line hasPrefix:@"#EXT-X-MEDIA:"] && [line rangeOfString:@"TYPE=AUDIO" options:NSCaseInsensitiveSearch].location != NSNotFound) {
-                NSString *updated = line;
-                NSInteger k = [self audioIndexInMediaLine:updated];
-                if (k >= 0) {
-                    if (audioNames && (NSUInteger)k < audioNames.count && audioNames[k].length > 0) {
-                        NSString *quoted = [NSString stringWithFormat:@"\"%@\"", [self sanitizeHLSName:audioNames[k]]];
-                        updated = [self setAttribute:@"NAME" value:quoted inLine:updated];
-                    }
-                    NSString *flag = (k == effectiveAudio) ? @"YES" : @"NO";
-                    updated = [self setAttribute:@"DEFAULT" value:flag inLine:updated];
-                    updated = [self setAttribute:@"AUTOSELECT" value:flag inLine:updated];
+    // Put the optimal A5 variant FIRST so AVPlayer begins buffering immediately without ABR stutter
+    [filtered sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        NSInteger ha = [a[@"h"] integerValue];
+        NSInteger hb = [b[@"h"] integerValue];
+        // Closest to effectiveMaxH (e.g. 720p) wins, tie-break by moderate bitrate (1.5-3.5 Mbps)
+        NSInteger da = (ha > 0) ? labs(effectiveMaxH - ha) : 9999;
+        NSInteger db = (hb > 0) ? labs(effectiveMaxH - hb) : 9999;
+        if (da != db) return (da < db) ? NSOrderedAscending : NSOrderedDescending;
+        long long ba = [a[@"bw"] longLongValue];
+        long long bb = [b[@"bw"] longLongValue];
+        long long targetBw = 2400000LL;
+        long long dba = (ba > 0) ? llabs(ba - targetBw) : 99999999LL;
+        long long dbb = (bb > 0) ? llabs(bb - targetBw) : 99999999LL;
+        if (dba == dbb) return NSOrderedSame;
+        return (dba < dbb) ? NSOrderedAscending : NSOrderedDescending;
+    }];
+
+    // Pass 2: emit rewritten header/audio lines then prioritized compatible variants
+    NSMutableArray<NSString *> *outLines = [NSMutableArray arrayWithCapacity:headerLines.count + filtered.count * 2];
+    for (NSString *line in headerLines) {
+        if ([line hasPrefix:@"#EXT-X-MEDIA:"] && [line rangeOfString:@"TYPE=AUDIO" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+            NSString *updated = line;
+            NSInteger k = [self audioIndexInMediaLine:updated];
+            if (k >= 0) {
+                if (audioNames && (NSUInteger)k < audioNames.count && audioNames[k].length > 0) {
+                    NSString *quoted = [NSString stringWithFormat:@"\"%@\"", [self sanitizeHLSName:audioNames[k]]];
+                    updated = [self setAttribute:@"NAME" value:quoted inLine:updated];
                 }
-                updated = [self rewriteURIAttributesInLine:updated base:upstreamURL];
-                [outLines addObject:updated];
-            } else {
-                [outLines addObject:[self rewriteURIAttributesInLine:line base:upstreamURL]];
+                NSString *flag = (k == effectiveAudio) ? @"YES" : @"NO";
+                updated = [self setAttribute:@"DEFAULT" value:flag inLine:updated];
+                updated = [self setAttribute:@"AUTOSELECT" value:flag inLine:updated];
             }
-            continue;
+            updated = [self rewriteURIAttributesInLine:updated base:upstreamURL];
+            [outLines addObject:updated];
+        } else {
+            [outLines addObject:[self rewriteURIAttributesInLine:line base:upstreamURL]];
         }
+    }
 
-        if (skipNextURI) {
-            skipNextURI = NO;
-            continue;
-        }
-        [outLines addObject:[self rewriteURI:line base:upstreamURL]];
+    for (NSDictionary *v in filtered) {
+        [outLines addObject:v[@"inf"]];
+        [outLines addObject:[self rewriteURI:v[@"uri"] base:upstreamURL]];
     }
 
     return [[outLines componentsJoinedByString:@"\n"] stringByAppendingString:@"\n"];

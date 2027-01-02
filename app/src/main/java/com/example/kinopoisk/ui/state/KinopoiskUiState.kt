@@ -1,6 +1,5 @@
 package com.example.kinopoisk.ui.state
 
-import androidx.compose.runtime.Immutable
 import com.example.kinopoisk.data.AiAdvisorResult
 import com.example.kinopoisk.data.AiModelOption
 import com.example.kinopoisk.data.CatalogFilter
@@ -17,12 +16,18 @@ import com.example.kinopoisk.data.WishlistItem
 import com.example.kinopoisk.data.auth.AuthUser
 import com.example.kinopoisk.data.sync.CloudSyncState
 import com.example.kinopoisk.data.update.AppUpdateState
-import com.example.kinopoisk.domain.RecommendationEngine
 import com.example.kinopoisk.ui.theme.AppAccentColor
 import com.example.kinopoisk.ui.theme.AppBackgroundTint
 import com.example.kinopoisk.ui.theme.AppThemePreset
+import com.example.kinopoisk.ui.theme.PerformanceProfile
 
-@Immutable
+/**
+ * Main UI state snapshot. Intentionally omits `@Immutable` under Strong Skipping Mode
+ * so Compose compares large lists via O(1) reference equality (`===`) instead of O(N) deep `.equals()`,
+ * while expensive derived projections (`displayedCatalogMovies`, `unfinishedMovies`,
+ * `personalizedRecommendations`, `heroSpotlightMovies`) are precomputed off the Main thread
+ * on `Dispatchers.Default` in [KinopoiskViewModel] (#21).
+ */
 data class KinopoiskUiState(
     // Cloud Account, Auth & Offline-First Sync State
     val authUser: AuthUser? = null,
@@ -37,10 +42,11 @@ data class KinopoiskUiState(
     // In-App Update System State
     val appUpdate: AppUpdateState = AppUpdateState(),
 
-    // Appearance: Mauve Native iOS Inset Grouped + Classic & New Editions + Custom Background
+    // Appearance & Adaptive Performance Profile (#37 / #91)
     val themePreset: AppThemePreset = AppThemePreset.MAUVE,
     val accentColor: AppAccentColor = AppAccentColor.MAUVE,
     val backgroundTint: AppBackgroundTint = AppBackgroundTint.THEME_DEFAULT,
+    val performanceProfile: PerformanceProfile = PerformanceProfile.AUTO,
     val isWinterModeEnabled: Boolean = true,
     val isAppearanceSheetOpen: Boolean = false,
     val isAppSettingsSheetOpen: Boolean = false,
@@ -95,57 +101,19 @@ data class KinopoiskUiState(
     // Watched, Favorites & History State
     val watchedItems: List<WatchedItem> = emptyList(),
     val favoriteMovies: List<CatalogMovie> = emptyList(),
-    val recentlyWatched: List<CatalogMovie> = emptyList()
+    val recentlyWatched: List<CatalogMovie> = emptyList(),
+
+    // Precomputed off-main-thread projections (#21)
+    val displayedCatalogMovies: List<CatalogMovie> = filteredLocalMovies,
+    val unfinishedMovies: List<Pair<CatalogMovie, PlaybackProgress>> = emptyList(),
+    val personalizedRecommendations: List<RecommendedMovie> = emptyList(),
+    val heroSpotlightMovies: List<CatalogMovie> = CuratedKinopoiskCatalog.filter { it.isFeatured }.take(5)
 ) {
-    val displayedCatalogMovies: List<CatalogMovie>
-        get() {
-            if (catalogSearchQuery.isBlank()) return filteredLocalMovies
-            val seen = LinkedHashMap<String, CatalogMovie>()
-            onlineSearchResults.forEach { seen[it.kpId] = it }
-            filteredLocalMovies.forEach { seen.putIfAbsent(it.kpId, it) }
-            return seen.values.toList()
-        }
-
-    val unfinishedMovies: List<Pair<CatalogMovie, PlaybackProgress>>
-        get() {
-            val watchedIds = watchedItems.map { it.movie.kpId }.toSet()
-            return recentlyWatched
-                .filter { it.kpId !in watchedIds }
-                .mapNotNull { movie ->
-                    val progress = playbackProgressMap[movie.kpId]
-                    if (progress != null && progress.canResume) movie to progress else null
-                }
-        }
-
     val hasAnyRecommendationSignals: Boolean
         get() = watchedItems.isNotEmpty() ||
             likedMovies.isNotEmpty() ||
             favoriteMovies.isNotEmpty() ||
             userRatings.any { it.value >= 8 }
-
-    val personalizedRecommendations: List<RecommendedMovie>
-        get() = RecommendationEngine.generateRecommendations(
-            basis = recommendationBasis,
-            allMovies = allCatalogMovies,
-            watchedItems = watchedItems,
-            likedMovies = likedMovies,
-            favoriteMovies = favoriteMovies,
-            userRatings = userRatings,
-            limit = 12,
-            liveCandidates = liveRecommendationCandidates,
-            liveReasonHints = liveRecommendationReasons,
-            refreshSeed = recommendationRefreshSeed
-        )
-
-    val heroSpotlightMovies: List<CatalogMovie>
-        get() {
-            val out = LinkedHashMap<String, CatalogMovie>()
-            // Prioritize top personalized discoveries + featured flagship cinema hits
-            personalizedRecommendations.take(2).forEach { out[it.movie.kpId] = it.movie }
-            allCatalogMovies.filter { it.isFeatured }.forEach { out.putIfAbsent(it.kpId, it) }
-            allCatalogMovies.sortedByDescending { it.ratingKp }.take(5).forEach { out.putIfAbsent(it.kpId, it) }
-            return out.values.take(5).toList()
-        }
 }
 
 val DefaultSampleWishlist: List<WishlistItem> = emptyList()

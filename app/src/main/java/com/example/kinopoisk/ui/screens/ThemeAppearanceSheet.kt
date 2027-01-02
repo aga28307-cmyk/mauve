@@ -51,6 +51,7 @@ import com.example.kinopoisk.ui.theme.AppBackgroundTint
 import com.example.kinopoisk.ui.theme.AppThemePreset
 import com.example.kinopoisk.ui.theme.CinemaTheme
 import com.example.kinopoisk.ui.theme.MauveTokens
+import com.example.kinopoisk.ui.theme.PerformanceProfile
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -58,10 +59,12 @@ fun ThemeAppearanceBottomSheet(
     selectedTheme: AppThemePreset,
     selectedAccent: AppAccentColor,
     selectedBackground: AppBackgroundTint,
+    selectedPerformanceProfile: PerformanceProfile = PerformanceProfile.AUTO,
     isWinterModeEnabled: Boolean,
     onSelectTheme: (AppThemePreset) -> Unit,
     onSelectAccent: (AppAccentColor) -> Unit,
     onSelectBackground: (AppBackgroundTint) -> Unit,
+    onSelectPerformanceProfile: (PerformanceProfile) -> Unit = {},
     onToggleWinterMode: (Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -88,10 +91,12 @@ fun ThemeAppearanceBottomSheet(
             selectedTheme = selectedTheme,
             selectedAccent = selectedAccent,
             selectedBackground = selectedBackground,
+            selectedPerformanceProfile = selectedPerformanceProfile,
             isWinterModeEnabled = isWinterModeEnabled,
             onSelectTheme = onSelectTheme,
             onSelectAccent = onSelectAccent,
             onSelectBackground = onSelectBackground,
+            onSelectPerformanceProfile = onSelectPerformanceProfile,
             onToggleWinterMode = onToggleWinterMode,
             onDone = onDismiss,
             modifier = Modifier
@@ -108,10 +113,12 @@ fun ThemeAppearanceContent(
     selectedTheme: AppThemePreset,
     selectedAccent: AppAccentColor,
     selectedBackground: AppBackgroundTint,
+    selectedPerformanceProfile: PerformanceProfile = PerformanceProfile.AUTO,
     isWinterModeEnabled: Boolean,
     onSelectTheme: (AppThemePreset) -> Unit,
     onSelectAccent: (AppAccentColor) -> Unit,
     onSelectBackground: (AppBackgroundTint) -> Unit,
+    onSelectPerformanceProfile: (PerformanceProfile) -> Unit = {},
     onToggleWinterMode: (Boolean) -> Unit,
     onDone: () -> Unit,
     modifier: Modifier = Modifier
@@ -159,6 +166,19 @@ fun ThemeAppearanceContent(
                 onClick = { onToggleWinterMode(!isWinterModeEnabled) },
                 showDivider = false
             )
+        }
+
+        // Adaptive Performance & Battery Profile (#37 / #91)
+        TelegramGroupedSection(title = "Производительность и батарея") {
+            PerformanceProfile.entries.forEachIndexed { idx, profile ->
+                MauveInsetOptionRow(
+                    title = profile.title,
+                    subtitle = profile.subtitle,
+                    selected = profile == selectedPerformanceProfile,
+                    onClick = { onSelectPerformanceProfile(profile) },
+                    showDivider = idx < PerformanceProfile.entries.lastIndex
+                )
+            }
         }
 
         // Independent Background Color Picker

@@ -40,10 +40,12 @@ import com.example.kinopoisk.data.update.AppUpdateStatus
 import com.example.kinopoisk.data.update.UpdateCheckResult
 import com.example.kinopoisk.data.update.UpdateSourceType
 import com.example.kinopoisk.domain.MediaType
+import com.example.kinopoisk.domain.RecommendationEngine
 import com.example.kinopoisk.domain.WishlistTextParser
 import com.example.kinopoisk.ui.theme.AppAccentColor
 import com.example.kinopoisk.ui.theme.AppBackgroundTint
 import com.example.kinopoisk.ui.theme.AppThemePreset
+import com.example.kinopoisk.ui.theme.PerformanceProfile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -51,7 +53,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -82,6 +87,7 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
     private val themePresetKey = stringPreferencesKey("app_theme_preset_v1")
     private val accentColorKey = stringPreferencesKey("app_accent_color_v1")
     private val backgroundTintKey = stringPreferencesKey("app_background_tint_v1")
+    private val performanceProfileKey = stringPreferencesKey("app_performance_profile_v1")
     private val winterModeKey = booleanPreferencesKey("winter_mode_enabled_v1")
     private val defaultQualityKey = stringPreferencesKey("default_video_quality_v1")
     private val defaultAudioPresetKey = stringPreferencesKey("default_audio_preset_v1")
@@ -94,7 +100,7 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
     private val updateAutoCheckKey = booleanPreferencesKey("app_update_auto_check_v1")
     private val updateDismissedVersionKey = stringPreferencesKey("app_update_dismissed_ver_v1")
 
-    private val catalogRepository = CatalogRepository()
+    private val catalogRepository = CatalogRepository(cacheDir = application.cacheDir)
     private val ocrService = ScreenshotOcrService()
     private val aiAdvisorService = AiMovieAdvisorService(catalogRepository)
     private val appUpdateService = AppUpdateService()
@@ -126,8 +132,126 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
     private val restartIgnoreUntilMs: MutableMap<String, Long> = mutableMapOf()
 
     init {
+        observeDerivedUiProjections()
         observeSyncAndLocalDatabase()
         loadPreferencesAndMigrateLegacyData()
+    }
+
+    private data class CatalogDisplayInputs(
+        val query: String,
+        val filteredLocal: List<CatalogMovie>,
+        val onlineResults: List<CatalogMovie>
+    )
+
+    private data class UnfinishedInputs(
+        val recentlyWatched: List<CatalogMovie>,
+        val watchedItems: List<WatchedItem>,
+        val playbackProgressMap: Map<String, PlaybackProgress>
+    )
+
+    private data class RecommendationInputs(
+        val basis: RecommendationBasis,
+        val allMovies: List<CatalogMovie>,
+        val watchedItems: List<WatchedItem>,
+        val likedMovies: List<CatalogMovie>,
+        val favoriteMovies: List<CatalogMovie>,
+        val userRatings: Map<String, Int>,
+        val liveCandidates: List<CatalogMovie>,
+        val liveReasonHints: Map<String, String>,
+        val refreshSeed: Int
+    )
+
+    /**
+     * Offloads expensive derived UI projections (`displayedCatalogMovies`, `unfinishedMovies`,
+     * `personalizedRecommendations`, `heroSpotlightMovies`) onto `Dispatchers.Default` (#21),
+     * ensuring Compose never recomputes them on the Main thread during playback ticks or animations.
+     */
+    private fun observeDerivedUiProjections() {
+        viewModelScope.launch {
+            _uiState
+                .map { CatalogDisplayInputs(it.catalogSearchQuery, it.filteredLocalMovies, it.onlineSearchResults) }
+                .distinctUntilChanged()
+                .map { inputs ->
+                    if (inputs.query.isBlank()) {
+                        inputs.filteredLocal
+                    } else {
+                        val seen = LinkedHashMap<String, CatalogMovie>(
+                            inputs.onlineResults.size + inputs.filteredLocal.size
+                        )
+                        inputs.onlineResults.forEach { seen[it.kpId] = it }
+                        inputs.filteredLocal.forEach { seen.putIfAbsent(it.kpId, it) }
+                        seen.values.toList()
+                    }
+                }
+                .flowOn(Dispatchers.Default)
+                .collect { displayed ->
+                    _uiState.update { it.copy(displayedCatalogMovies = displayed) }
+                }
+        }
+
+        viewModelScope.launch {
+            _uiState
+                .map { UnfinishedInputs(it.recentlyWatched, it.watchedItems, it.playbackProgressMap) }
+                .distinctUntilChanged()
+                .map { inputs ->
+                    val watchedIds = inputs.watchedItems.mapTo(HashSet(inputs.watchedItems.size)) { it.movie.kpId }
+                    inputs.recentlyWatched.mapNotNull { movie ->
+                        if (movie.kpId in watchedIds) return@mapNotNull null
+                        val progress = inputs.playbackProgressMap[movie.kpId]
+                        if (progress != null && progress.canResume) movie to progress else null
+                    }
+                }
+                .flowOn(Dispatchers.Default)
+                .collect { unfinished ->
+                    _uiState.update { it.copy(unfinishedMovies = unfinished) }
+                }
+        }
+
+        viewModelScope.launch {
+            _uiState
+                .map {
+                    RecommendationInputs(
+                        basis = it.recommendationBasis,
+                        allMovies = it.allCatalogMovies,
+                        watchedItems = it.watchedItems,
+                        likedMovies = it.likedMovies,
+                        favoriteMovies = it.favoriteMovies,
+                        userRatings = it.userRatings,
+                        liveCandidates = it.liveRecommendationCandidates,
+                        liveReasonHints = it.liveRecommendationReasons,
+                        refreshSeed = it.recommendationRefreshSeed
+                    )
+                }
+                .distinctUntilChanged()
+                .map { inputs ->
+                    val recs = RecommendationEngine.generateRecommendations(
+                        basis = inputs.basis,
+                        allMovies = inputs.allMovies,
+                        watchedItems = inputs.watchedItems,
+                        likedMovies = inputs.likedMovies,
+                        favoriteMovies = inputs.favoriteMovies,
+                        userRatings = inputs.userRatings,
+                        limit = 12,
+                        liveCandidates = inputs.liveCandidates,
+                        liveReasonHints = inputs.liveReasonHints,
+                        refreshSeed = inputs.refreshSeed
+                    )
+                    val hero = LinkedHashMap<String, CatalogMovie>(8)
+                    recs.take(2).forEach { hero[it.movie.kpId] = it.movie }
+                    inputs.allMovies.filter { it.isFeatured }.forEach { hero.putIfAbsent(it.kpId, it) }
+                    inputs.allMovies.sortedByDescending { it.ratingKp }.take(5).forEach { hero.putIfAbsent(it.kpId, it) }
+                    recs to hero.values.take(5).toList()
+                }
+                .flowOn(Dispatchers.Default)
+                .collect { (recs, hero) ->
+                    _uiState.update {
+                        it.copy(
+                            personalizedRecommendations = recs,
+                            heroSpotlightMovies = hero
+                        )
+                    }
+                }
+        }
     }
 
     private fun observeSyncAndLocalDatabase() {
@@ -230,7 +354,11 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
                     val savedBackgroundTint = prefs[backgroundTintKey]?.let {
                         runCatching { AppBackgroundTint.valueOf(it) }.getOrNull()
                     } ?: AppBackgroundTint.THEME_DEFAULT
+                    val savedPerformanceProfile = prefs[performanceProfileKey]?.let {
+                        runCatching { PerformanceProfile.valueOf(it) }.getOrNull()
+                    } ?: PerformanceProfile.AUTO
                     val savedWinterMode = prefs[winterModeKey] ?: true
+                    catalogRepository.warmDiskCache()
                     val savedQuality = prefs[defaultQualityKey]?.let {
                         runCatching { VideoQuality.valueOf(it) }.getOrNull()
                     } ?: VideoQuality.AUTO
@@ -284,6 +412,7 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
                         themePreset = savedThemePreset,
                         accentColor = savedAccentColor,
                         backgroundTint = savedBackgroundTint,
+                        performanceProfile = savedPerformanceProfile,
                         isWinterModeEnabled = savedWinterMode,
                         showOnboarding = !onboardingDone,
                         recommendationBasis = savedBasis,
@@ -311,6 +440,7 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
                         themePreset = loaded.themePreset,
                         accentColor = loaded.accentColor,
                         backgroundTint = loaded.backgroundTint,
+                        performanceProfile = loaded.performanceProfile,
                         isWinterModeEnabled = loaded.isWinterModeEnabled,
                         showOnboarding = loaded.showOnboarding,
                         recommendationBasis = loaded.recommendationBasis,
@@ -920,6 +1050,17 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
             runCatching {
                 getApplication<Application>().kinoDataStore.edit { prefs ->
                     prefs[backgroundTintKey] = tint.name
+                }
+            }
+        }
+    }
+
+    fun setPerformanceProfile(profile: PerformanceProfile) {
+        _uiState.update { it.copy(performanceProfile = profile) }
+        viewModelScope.launch {
+            runCatching {
+                getApplication<Application>().kinoDataStore.edit { prefs ->
+                    prefs[performanceProfileKey] = profile.name
                 }
             }
         }

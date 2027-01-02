@@ -134,6 +134,7 @@
     theme: "mauve",
     accent: "mauve",
     background: "default",
+    perfProfile: "AUTO",
     winterMode: true,
     defaultQuality: "AUTO",
     defaultAudioPreset: "AUTO",
@@ -237,7 +238,7 @@
 
   // In-App Updater state (backed by /api/update/* on local desktop server)
   let updateState = {
-    currentVersion: "1.4.3",
+    currentVersion: "1.5.0",
     status: "IDLE",
     release: null,
     downloadProgress: 0,
@@ -1369,6 +1370,80 @@
     return Boolean(th?.isLight);
   }
 
+  let systemPerfTier = "high";
+
+  function computeSystemPerfTier(battery) {
+    try {
+      if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        return "eco";
+      }
+      if (battery && !battery.charging && typeof battery.level === "number" && battery.level <= 0.25) {
+        return "eco";
+      }
+      const cores = Number(navigator.hardwareConcurrency || 8);
+      if (cores > 0 && cores <= 4) return "balanced";
+    } catch {
+      // ignore
+    }
+    return "high";
+  }
+
+  function resolvePerfTier() {
+    const p = (state.perfProfile || "AUTO").toUpperCase();
+    if (p === "ECO") return "eco";
+    if (p === "BALANCED") return "balanced";
+    if (p === "ULTRA") return "high";
+    if (state.activeTab === "player") return "eco";
+    return systemPerfTier;
+  }
+
+  function initBatteryPerfWatcher() {
+    systemPerfTier = computeSystemPerfTier(null);
+    if (typeof navigator.getBattery === "function") {
+      navigator.getBattery().then((battery) => {
+        const refresh = () => {
+          const next = computeSystemPerfTier(battery);
+          if (next !== systemPerfTier) {
+            systemPerfTier = next;
+            applyTheme();
+          }
+        };
+        refresh();
+        battery.addEventListener("chargingchange", refresh);
+        battery.addEventListener("levelchange", refresh);
+      }).catch(() => {});
+    }
+  }
+
+  let posterPrefetchObserver = null;
+  function setupPosterPrefetchObserver() {
+    try {
+      if (posterPrefetchObserver) {
+        posterPrefetchObserver.disconnect();
+        posterPrefetchObserver = null;
+      }
+      if (typeof IntersectionObserver !== "function") return;
+      const tier = resolvePerfTier();
+      const margin = tier === "eco" ? "160px 0px" : "420px 0px";
+      posterPrefetchObserver = new IntersectionObserver((entries, obs) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const img = entry.target;
+          obs.unobserve(img);
+          if (img && img.tagName === "IMG" && typeof img.decode === "function") {
+            img.decode().catch(() => {});
+          }
+        }
+      }, { root: document.getElementById("mainStage"), rootMargin: margin });
+
+      document.querySelectorAll(".movie-card img, .editorial-shelf-card img, .editorial-continue-card img").forEach((img) => {
+        posterPrefetchObserver.observe(img);
+      });
+    } catch {
+      // ignore
+    }
+  }
+
   function applyTheme() {
     document.documentElement.setAttribute("data-theme", state.theme || "mauve");
     document.documentElement.setAttribute("data-accent", state.accent || "mauve");
@@ -1376,10 +1451,11 @@
     document.documentElement.setAttribute("data-light-ui", isLightUiActive() ? "true" : "false");
     document.documentElement.setAttribute("data-winter", state.winterMode ? "true" : "false");
     document.documentElement.setAttribute("data-in-player", state.activeTab === "player" ? "true" : "false");
+    document.documentElement.setAttribute("data-perf", resolvePerfTier());
     syncWinterSnowLoop();
   }
 
-  // 60 FPS procedural snowfall everywhere EXCEPT inside the player
+  // Adaptive procedural snowfall everywhere EXCEPT inside the player and ECO mode (#91)
   const snowFlakes = Array.from({ length: 64 }, (_, idx) => {
     const depth = idx < 28 ? 0 : idx < 52 ? 1 : 2;
     return {
@@ -1399,7 +1475,8 @@
   function syncWinterSnowLoop() {
     const canvas = document.getElementById("winterSnowCanvas");
     if (!canvas) return;
-    const shouldRun = Boolean(state.winterMode && state.activeTab !== "player" && !document.hidden);
+    const tier = resolvePerfTier();
+    const shouldRun = Boolean(state.winterMode && state.activeTab !== "player" && !document.hidden && tier !== "eco");
     if (!shouldRun) {
       if (snowRafId) {
         cancelAnimationFrame(snowRafId);
@@ -1412,13 +1489,19 @@
     if (snowRafId) return;
 
     const tick = (ts) => {
-      if (!state.winterMode || state.activeTab === "player" || document.hidden) {
+      const curTier = resolvePerfTier();
+      if (!state.winterMode || state.activeTab === "player" || document.hidden || curTier === "eco") {
         snowRafId = null;
         return;
       }
-      const dt = snowLastTs ? Math.min(40, ts - snowLastTs) : 16;
+      const isBalanced = curTier === "balanced";
+      if (isBalanced && snowLastTs && ts - snowLastTs < 32) {
+        snowRafId = requestAnimationFrame(tick);
+        return;
+      }
+      const dt = snowLastTs ? Math.min(48, ts - snowLastTs) : 16;
       snowLastTs = ts;
-      const dpr = window.devicePixelRatio || 1;
+      const dpr = isBalanced ? 1 : (window.devicePixelRatio || 1);
       const w = window.innerWidth;
       const h = window.innerHeight;
       if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
@@ -1431,7 +1514,9 @@
         ctx.clearRect(0, 0, w, h);
         const rgb = isLightUiActive() ? "139, 111, 127" : "247, 239, 243";
         const tSec = ts / 1000;
-        for (const f of snowFlakes) {
+        const step = isBalanced ? 2 : 1;
+        for (let i = 0; i < snowFlakes.length; i += step) {
+          const f = snowFlakes[i];
           f.y = (f.y + f.vy * (dt / 16)) % 1.06;
           const drawY = (f.y - 0.03) * h;
           const drawX = (f.x * w + Math.sin(tSec * f.swayFreq + f.phase) * f.swayAmp + w) % w;
@@ -3009,6 +3094,26 @@
           </div>
 
           <div class="inset-section">
+            <div class="inset-label">Производительность и батарея</div>
+            <div class="inset-group">
+              ${[
+                { id: "AUTO", title: "Авто", sub: "Учитывает заряд батареи, CPU и активный плеер" },
+                { id: "ECO", title: "Эко", sub: "Без размытия, снега и анимаций для минимума нагрузки GPU" },
+                { id: "BALANCED", title: "Баланс", sub: "Облегчённый снег (30 FPS) и быстрый скролл" },
+                { id: "ULTRA", title: "Ультра", sub: "Все визуальные эффекты и 60 FPS" }
+              ].map((p) => `
+                <button class="inset-row" data-set-perf="${p.id}">
+                  <span class="row-text">
+                    <span class="row-title">${p.title}</span>
+                    <span class="row-sub">${p.sub}</span>
+                  </span>
+                  ${(state.perfProfile || "AUTO") === p.id ? `<span class="checkmark">✓</span>` : ""}
+                </button>
+              `).join("")}
+            </div>
+          </div>
+
+          <div class="inset-section">
             <div class="inset-label">Цвет фона</div>
             <div class="inset-group">
               <div class="bg-swatch-row">
@@ -3951,6 +4056,14 @@
       updateSidebar();
       renderModal();
     });
+    host.querySelectorAll("[data-set-perf]").forEach((b) => {
+      b.addEventListener("click", () => {
+        state.perfProfile = b.dataset.setPerf || "AUTO";
+        applyTheme();
+        saveState();
+        renderModal();
+      });
+    });
     host.querySelectorAll("[data-def-quality]").forEach((b) => {
       b.addEventListener("click", () => {
         state.defaultQuality = b.dataset.defQuality;
@@ -4178,6 +4291,7 @@
     renderUpdateBanner();
     renderMiniPlayer();
     renderModal();
+    setupPosterPrefetchObserver();
 
     if (activeElId) {
       const restored = document.getElementById(activeElId);
@@ -4237,6 +4351,7 @@
   });
 
   document.addEventListener("visibilitychange", syncWinterSnowLoop);
+  initBatteryPerfWatcher();
 
   const versionEl = document.getElementById("sidebarVersion");
   fetch("/api/version")
@@ -4249,7 +4364,7 @@
       }
     })
     .catch(() => {
-      if (versionEl) versionEl.textContent = "Mauve v1.4.3";
+      if (versionEl) versionEl.textContent = "Mauve v1.5.0";
     });
 
   render();

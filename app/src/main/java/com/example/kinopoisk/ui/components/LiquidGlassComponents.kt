@@ -74,7 +74,9 @@ import com.example.kinopoisk.ui.theme.AppAccentColor
 import com.example.kinopoisk.ui.theme.AppThemePreset
 import com.example.kinopoisk.ui.theme.CinemaPalette
 import com.example.kinopoisk.ui.theme.CinemaTheme
+import com.example.kinopoisk.ui.theme.LocalPerformanceTier
 import com.example.kinopoisk.ui.theme.MauveTokens
+import com.example.kinopoisk.ui.theme.PerformanceTier
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -106,32 +108,44 @@ fun MauveBackdrop(
     content: @Composable BoxScope.() -> Unit
 ) {
     val colors = CinemaTheme.colors
-    val grainPaint = remember(colors.isDark) {
-        android.graphics.Paint().apply {
-            shader = CachedGrainShader
-            alpha = (255 * if (colors.isDark) MauveTokens.GrainOpacity else 0.016f).toInt()
-        }
-    }
+    val perfTier = LocalPerformanceTier.current
+    val drawGrain = perfTier == PerformanceTier.HIGH
 
-    Box(
-        modifier = modifier
+    val backdropModifier = if (drawGrain) {
+        val grainPaint = remember(colors.isDark) {
+            android.graphics.Paint().apply {
+                shader = CachedGrainShader
+                alpha = (255 * if (colors.isDark) MauveTokens.GrainOpacity else 0.016f).toInt()
+            }
+        }
+        modifier
             .fillMaxSize()
             .background(colors.canvas)
             .drawBehind {
                 drawIntoCanvas { canvas ->
                     canvas.nativeCanvas.drawRect(0f, 0f, size.width, size.height, grainPaint)
                 }
-            },
+            }
+    } else {
+        modifier
+            .fillMaxSize()
+            .background(colors.canvas)
+    }
+
+    Box(
+        modifier = backdropModifier,
         contentAlignment = contentAlignment
     ) {
-        // Subtle top dusty-rose atmospheric wash
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(320.dp)
-                .align(Alignment.TopCenter)
-                .background(colors.ambientTopBrush)
-        )
+        // Subtle top dusty-rose atmospheric wash (omitted in ECO mode for minimal overdraw)
+        if (perfTier != PerformanceTier.ECO) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(320.dp)
+                    .align(Alignment.TopCenter)
+                    .background(colors.ambientTopBrush)
+            )
+        }
 
         content()
     }

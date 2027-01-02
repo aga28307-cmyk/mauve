@@ -1,22 +1,22 @@
 {
   "publishedAt": "2027-01-02",
-  "releaseNotes": "Большой редизайн главного экрана (Android и Windows PC), полностью переработанный движок рекомендаций с графом похожих фильмов и MMR-диверсификацией, а также Этап 3 исправлений High-багов для Windows PC и iPad (iOS 9) + обновление Cydia v1.4.3.",
+  "releaseNotes": "Релиз глубокой оптимизации производительности, памяти, кэширования и батареи на Android, Windows PC и iPad (iOS 9) — первый этап внедрения идей из 50-агентного аудита.",
   "mandatory": false,
   "android": {
-    "versionName": "1.4.3",
-    "versionCode": 19,
-    "downloadUrl": "https://github.com/aga28307-cmyk/mauve/releases/download/v1.4.3/mauve-1.4.3-release.apk",
-    "fileSizeBytes": 8319870,
-    "sha256": "4197a65e29f063b2b27243f06a41a8cb966e47d311d3d2a9c2b976a99956c227",
-    "releaseNotes": "Новый редакционный главный экран в стиле Apple TV+ / iOS Native Mauve (полноэкранный Hero-баннер с автоперелистыванием, широкие карточки «Продолжить», «Топ 10 по рейтингу», «Сериалы на выходные», «Новинки и хиты», быстрый выбор вкуса). Переработанный движок живых рекомендаций (Kinopoisk Suggest V2 + граф похожих тайтлов, фильтр качества, MMR-разнообразие и плавный фолбэк между просмотрами и лайками).",
+    "versionName": "1.5.0",
+    "versionCode": 20,
+    "downloadUrl": "https://github.com/aga28307-cmyk/mauve/releases/download/v1.5.0/mauve-1.5.0-release.apk",
+    "fileSizeBytes": 8352638,
+    "sha256": "1de02ac412221867d7dd031a231fa35e9626d10e5776bd6067174efec986a608",
+    "releaseNotes": "Вынос тяжёлых вычислений UI-стейта и рекомендаций на Dispatchers.Default (нулевая нагрузка на Main-поток при тиках плеера), персистентный дисковый кэш обогащённых карточек (240 фильмов, 7 дней) и единый SPARQL-пайплайн с точным ruwiki, адаптивный профиль производительности (Авто/Эко/Баланс/Ультра с учётом батареи, нагрева и ОЗУ), предиктивная предзагрузка постеров Coil по направлению скролла и Eco-режим для OCR.",
     "mandatory": false
   },
   "windows": {
-    "versionName": "1.4.3",
-    "downloadUrl": "https://github.com/aga28307-cmyk/mauve/releases/download/v1.4.3/Mauve-Setup-1.4.3.exe",
-    "fileSizeBytes": 30067688,
-    "sha256": "9e64ead24b07ad5c1d65b83e1e10509949d74706ad2388038e89c8d8b37ee8d7",
-    "releaseNotes": "Новый главный экран и умные рекомендации с MMR-разнообразием, шифрование токенов сессии через Windows DPAPI + AES-256-GCM, сохранение активного плеера при сворачивании в мини-плеер, защита от SSRF в зеркалах и безопасный iframe-sandbox.",
+    "versionName": "1.5.0",
+    "downloadUrl": "https://github.com/aga28307-cmyk/mauve/releases/download/v1.5.0/Mauve-Setup-1.5.0.exe",
+    "fileSizeBytes": 30073721,
+    "sha256": "c01ed4dd7d4e17459b0808cc40755c610c782f9ecea854f846b0e3a70c6ff394",
+    "releaseNotes": "Hedged racing зеркал с отменой медленных запросов и EWMA-рейтингом балансеров (открытие потоков за ~0.5–1.5 с), локальный кольцевой RAM-буфер HLS-сегментов (/api/hls-proxy), удаление вложенного backdrop-filter, content-visibility + IntersectionObserver для постеров и адаптивный профиль производительности (Авто/Эко/Баланс/Ультра).",
     "mandatory": false
   }
 }

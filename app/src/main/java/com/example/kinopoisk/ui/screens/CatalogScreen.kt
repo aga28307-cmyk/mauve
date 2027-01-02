@@ -92,6 +92,11 @@ import com.example.kinopoisk.data.CatalogMovie
 import com.example.kinopoisk.data.PlaybackProgress
 import com.example.kinopoisk.data.RecommendationBasis
 import com.example.kinopoisk.data.RecommendedMovie
+import android.content.Context
+import android.net.ConnectivityManager
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.snapshotFlow
+import coil.imageLoader
 import com.example.kinopoisk.domain.MediaType
 import com.example.kinopoisk.ui.components.KinoLogoMark
 import com.example.kinopoisk.ui.components.LiquidGlassCard
@@ -104,8 +109,11 @@ import com.example.kinopoisk.ui.components.MoviePosterCard
 import com.example.kinopoisk.ui.components.WinterChristmasTree
 import com.example.kinopoisk.ui.state.KinopoiskUiState
 import com.example.kinopoisk.ui.theme.CinemaTheme
+import com.example.kinopoisk.ui.theme.LocalPerformanceTier
 import com.example.kinopoisk.ui.theme.MauveTokens
+import com.example.kinopoisk.ui.theme.PerformanceTier
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -182,9 +190,51 @@ fun CatalogScreen(
         displayedMovies.chunked(gridColumns)
     }
     val showEditorialFeed = !isSearching && uiState.selectedFilter == CatalogFilter.ALL
+    val listState = rememberLazyListState()
+    val context = LocalContext.current
+    val perfTier = LocalPerformanceTier.current
+
+    // Predictive directional poster prefetch in Coil at exact card size (#92)
+    LaunchedEffect(listState, displayedMovies, gridColumns, perfTier) {
+        if (displayedMovies.isEmpty()) return@LaunchedEffect
+        val imageLoader = context.imageLoader
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val isMetered = runCatching { cm?.isActiveNetworkMetered == true }.getOrDefault(false)
+        val lookaheadCount = if (perfTier == PerformanceTier.ECO || isMetered) 2 else 8
+        var lastFirstIndex = 0
+        val prefetchedUrls = HashSet<String>(64)
+
+        snapshotFlow { listState.firstVisibleItemIndex }
+            .distinctUntilChanged()
+            .collect { firstIdx ->
+                val scrollingDown = firstIdx >= lastFirstIndex
+                lastFirstIndex = firstIdx
+                val approxMovieIdx = (firstIdx * gridColumns).coerceIn(0, displayedMovies.lastIndex)
+                val range = if (scrollingDown) {
+                    approxMovieIdx until (approxMovieIdx + lookaheadCount).coerceAtMost(displayedMovies.size)
+                } else {
+                    (approxMovieIdx - lookaheadCount).coerceAtLeast(0)..approxMovieIdx
+                }
+                for (i in range) {
+                    val url = displayedMovies[i].posterUrl
+                    if (url.isNotBlank() && prefetchedUrls.add(url)) {
+                        imageLoader.enqueue(
+                            ImageRequest.Builder(context)
+                                .data(url)
+                                .size(Size(280, 420))
+                                .precision(Precision.INEXACT)
+                                .diskCachePolicy(CachePolicy.ENABLED)
+                                .memoryCachePolicy(CachePolicy.ENABLED)
+                                .build()
+                        )
+                    }
+                }
+            }
+    }
 
     MauveBackdrop(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .imePadding(),
@@ -492,7 +542,26 @@ private fun EditorialHeroCarousel(
     val colors = CinemaTheme.colors
     val pagerState = rememberPagerState(pageCount = { movies.size })
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val heroHeight = if (isExpandedScreen) 470.dp else 440.dp
+
+    // Prefetch next Hero Spotlight slide poster so transitions are instant (#92)
+    LaunchedEffect(pagerState.currentPage, movies) {
+        if (movies.size <= 1) return@LaunchedEffect
+        val nextMovie = movies[(pagerState.currentPage + 1) % movies.size]
+        val url = nextMovie.posterUrl
+        if (url.isNotBlank()) {
+            context.imageLoader.enqueue(
+                ImageRequest.Builder(context)
+                    .data(url)
+                    .size(Size(600, 900))
+                    .precision(Precision.INEXACT)
+                    .diskCachePolicy(CachePolicy.ENABLED)
+                    .memoryCachePolicy(CachePolicy.ENABLED)
+                    .build()
+            )
+        }
+    }
 
     // Gentle auto-advance every 9s when user isn't dragging
     LaunchedEffect(movies.size, pagerState.isScrollInProgress) {
