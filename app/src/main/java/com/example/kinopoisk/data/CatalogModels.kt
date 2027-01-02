@@ -209,6 +209,35 @@ data class AiAdvisorResult(
     val usedModelLabel: String
 )
 
+enum class SourceSelectionMode(val label: String, val shortLabel: String) {
+    AUTO("Автоподбор рабочего источника", "Авто"),
+    MANUAL("Ручной выбор источника", "Ручной")
+}
+
+enum class OfflineDownloadStatus {
+    DOWNLOADING,
+    COMPLETED,
+    FAILED
+}
+
+@Immutable
+data class OfflineDownloadItem(
+    val id: String,
+    val kpId: String,
+    val title: String,
+    val posterUrl: String,
+    val quality: Int = 720,
+    val audioName: String = "",
+    val fileName: String,
+    val filePath: String,
+    val status: OfflineDownloadStatus = OfflineDownloadStatus.DOWNLOADING,
+    val progress: Float = 0f,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val createdAtEpochMs: Long = System.currentTimeMillis(),
+    val errorMessage: String = ""
+)
+
 enum class PlayerMirror(val label: String, val host: String) {
     KINOKINO_RED("Сервер 1", "kinokino.red"),
     SSPOISK("Сервер 2", "www.sspoisk.ru")
@@ -275,7 +304,8 @@ data class PlayerSettingsState(
     val audioPreset: AudioTrackPreset = AudioTrackPreset.AUTO,
     val customVoiceover: String = "",
     val selectedTrackIndex: Int? = null,
-    val detectedTracks: List<DetectedPlayerTrack> = emptyList()
+    val detectedTracks: List<DetectedPlayerTrack> = emptyList(),
+    val sourceSelectionMode: SourceSelectionMode = SourceSelectionMode.AUTO
 ) {
     val effectiveAudioKeywords: List<String>
         get() {

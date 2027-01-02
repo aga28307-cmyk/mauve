@@ -130,6 +130,7 @@ import com.example.kinopoisk.data.PlaybackProgress
 import com.example.kinopoisk.data.PlaybackSpeed
 import com.example.kinopoisk.data.PlayerMirror
 import com.example.kinopoisk.data.PlayerSettingsState
+import com.example.kinopoisk.data.SourceSelectionMode
 import com.example.kinopoisk.data.VideoQuality
 import com.example.kinopoisk.domain.UrlInterceptor
 import com.example.kinopoisk.ui.components.LiquidGlassCard
@@ -160,6 +161,7 @@ fun PlayerScreen(
     isIncognitoMode: Boolean = false,
     activeMirror: PlayerMirror,
     mirrorHealthMap: Map<PlayerMirror, MirrorHealthSnapshot> = emptyMap(),
+    offlineFilePath: String? = null,
     playerSettings: PlayerSettingsState,
     savedProgress: PlaybackProgress?,
     showResumePrompt: Boolean,
@@ -173,6 +175,7 @@ fun PlayerScreen(
     onToggleWishlist: (CatalogMovie) -> Unit,
     onToggleFullscreen: (Boolean) -> Unit,
     onSelectMirror: (PlayerMirror) -> Unit,
+    onSelectSourceMode: (SourceSelectionMode) -> Unit = {},
     onSwitchToNextMirror: () -> Unit = {},
     onReportMirrorSuccess: (PlayerMirror, Long) -> Unit = { _, _ -> },
     onReportMirrorFailure: (PlayerMirror) -> Unit = {},
@@ -199,22 +202,31 @@ fun PlayerScreen(
     }
     val mirrorStartMs = remember(watchUrl, reloadNonce) { System.currentTimeMillis() }
     var reportedMirrorLoad by remember(watchUrl, reloadNonce) { mutableStateOf(false) }
-    val activeMirrorBadge = remember(activeMirror, mirrorHealthMap) {
-        val snap = mirrorHealthMap[activeMirror]
-        if (snap != null && snap.ewmaLatencyMs > 0L) {
-            "${activeMirror.label} · ${snap.ewmaLatencyMs} мс"
+    val activeMirrorBadge = remember(activeMirror, mirrorHealthMap, playerSettings.sourceSelectionMode, offlineFilePath) {
+        if (!offlineFilePath.isNullOrBlank()) {
+            "Офлайн-файл"
         } else {
-            activeMirror.label
+            val modePrefix = if (playerSettings.sourceSelectionMode == SourceSelectionMode.AUTO) "Авто" else "Ручной"
+            val snap = mirrorHealthMap[activeMirror]
+            if (snap != null && snap.ewmaLatencyMs > 0L) {
+                "$modePrefix · ${activeMirror.label} · ${snap.ewmaLatencyMs} мс"
+            } else {
+                "$modePrefix · ${activeMirror.label}"
+            }
         }
     }
 
-    var showLoadingVeil by remember(watchUrl, reloadNonce) { mutableStateOf(true) }
+    var showLoadingVeil by remember(watchUrl, reloadNonce, offlineFilePath) { mutableStateOf(offlineFilePath.isNullOrBlank()) }
     var loadingProgress by remember(watchUrl, reloadNonce) { mutableIntStateOf(10) }
     var playerError by remember(watchUrl, reloadNonce) { mutableStateOf<String?>(null) }
     var hasNativeTimeUpdate by remember(watchUrl, reloadNonce) { mutableStateOf(false) }
 
     // Safety timeout: never let the loading overlay block interaction with the embedded player
-    LaunchedEffect(watchUrl, reloadNonce) {
+    LaunchedEffect(watchUrl, reloadNonce, offlineFilePath) {
+        if (!offlineFilePath.isNullOrBlank()) {
+            showLoadingVeil = false
+            return@LaunchedEffect
+        }
         delay(4500L)
         showLoadingVeil = false
     }
@@ -224,8 +236,8 @@ fun PlayerScreen(
     val latestDetectedTracksChanged by rememberUpdatedState(onDetectedTracksChanged)
     val latestSeekConsumed by rememberUpdatedState(onSeekConsumed)
     val latestToggleFullscreen by rememberUpdatedState(onToggleFullscreen)
-    LaunchedEffect(movie.kpId, showLoadingVeil, playerError) {
-        if (showLoadingVeil || playerError != null) return@LaunchedEffect
+    LaunchedEffect(movie.kpId, showLoadingVeil, playerError, offlineFilePath) {
+        if (!offlineFilePath.isNullOrBlank() || showLoadingVeil || playerError != null) return@LaunchedEffect
         var elapsed = savedProgress?.positionSeconds ?: 0L
         while (true) {
             delay(5000L)
@@ -236,7 +248,7 @@ fun PlayerScreen(
         }
     }
 
-    // Keep a single live WebView instance across fullscreen & orientation transitions without reloading!
+    // Keep a single live player instance across fullscreen & orientation transitions without reloading!
     val livePlayerParams = LivePlayerParams(
         watchUrl = watchUrl,
         movie = movie,
@@ -248,43 +260,52 @@ fun PlayerScreen(
         errorMessage = playerError,
         pendingSeekSeconds = pendingSeekSeconds
     )
-    val livePlayerContent = remember {
+    val livePlayerContent = remember(offlineFilePath) {
         movableContentOf<LivePlayerParams> { p ->
-            EmbeddedCinemaPlayerView(
-                watchUrl = p.watchUrl,
-                movie = p.movie,
-                activeMirror = p.activeMirror,
-                playerSettings = p.playerSettings,
-                reloadNonce = p.reloadNonce,
-                showLoadingVeil = p.showLoadingVeil,
-                loadingProgress = p.loadingProgress,
-                errorMessage = p.errorMessage,
-                pendingSeekSeconds = p.pendingSeekSeconds,
-                onLoadingVeilChanged = { stillLoading ->
-                    showLoadingVeil = stillLoading
-                    if (!stillLoading && !reportedMirrorLoad && playerError == null) {
-                        reportedMirrorLoad = true
-                        onReportMirrorSuccess(activeMirror, System.currentTimeMillis() - mirrorStartMs)
-                    }
-                },
-                onProgressChanged = { loadingProgress = it },
-                onErrorChanged = { err ->
-                    playerError = err
-                    if (err != null && !reportedMirrorLoad) {
-                        reportedMirrorLoad = true
-                        onReportMirrorFailure(activeMirror)
-                    }
-                },
-                onRetry = { reloadNonce++ },
-                onDetectedTracksChanged = { latestDetectedTracksChanged(it) },
-                onPlaybackTimeReported = { pos, dur ->
-                    hasNativeTimeUpdate = true
-                    latestProgressReported(pos, dur)
-                },
-                onSeekConsumed = { latestSeekConsumed() },
-                onNativeFullscreenChanged = { latestToggleFullscreen(it) },
-                modifier = Modifier.fillMaxSize()
-            )
+            if (!offlineFilePath.isNullOrBlank()) {
+                OfflineNativeVideoPlayerView(
+                    filePath = offlineFilePath,
+                    initialSeekSeconds = p.pendingSeekSeconds ?: savedProgress?.takeIf { it.canResume }?.positionSeconds ?: 0L,
+                    onPlaybackTimeReported = { pos, dur -> latestProgressReported(pos, dur) },
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                EmbeddedCinemaPlayerView(
+                    watchUrl = p.watchUrl,
+                    movie = p.movie,
+                    activeMirror = p.activeMirror,
+                    playerSettings = p.playerSettings,
+                    reloadNonce = p.reloadNonce,
+                    showLoadingVeil = p.showLoadingVeil,
+                    loadingProgress = p.loadingProgress,
+                    errorMessage = p.errorMessage,
+                    pendingSeekSeconds = p.pendingSeekSeconds,
+                    onLoadingVeilChanged = { stillLoading ->
+                        showLoadingVeil = stillLoading
+                        if (!stillLoading && !reportedMirrorLoad && playerError == null) {
+                            reportedMirrorLoad = true
+                            onReportMirrorSuccess(activeMirror, System.currentTimeMillis() - mirrorStartMs)
+                        }
+                    },
+                    onProgressChanged = { loadingProgress = it },
+                    onErrorChanged = { err ->
+                        playerError = err
+                        if (err != null && !reportedMirrorLoad) {
+                            reportedMirrorLoad = true
+                            onReportMirrorFailure(activeMirror)
+                        }
+                    },
+                    onRetry = { reloadNonce++ },
+                    onDetectedTracksChanged = { latestDetectedTracksChanged(it) },
+                    onPlaybackTimeReported = { pos, dur ->
+                        hasNativeTimeUpdate = true
+                        latestProgressReported(pos, dur)
+                    },
+                    onSeekConsumed = { latestSeekConsumed() },
+                    onNativeFullscreenChanged = { latestToggleFullscreen(it) },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         }
     }
 
@@ -843,6 +864,7 @@ fun PlayerScreen(
         PlayerSettingsBottomSheet(
             settings = playerSettings,
             activeMirror = activeMirror,
+            mirrorHealthMap = mirrorHealthMap,
             sleepTimerRemainingSeconds = sleepTimerRemainingSeconds,
             isTouchLocked = isTouchLocked,
             onSelectQuality = onSelectQuality,
@@ -850,6 +872,7 @@ fun PlayerScreen(
             onSelectAudioPreset = onSelectAudioPreset,
             onSelectDetectedTrack = onSelectDetectedTrack,
             onSelectMirror = onSelectMirror,
+            onSelectSourceMode = onSelectSourceMode,
             onSelectSleepTimerMinutes = { mins ->
                 sleepTimerRemainingSeconds = if (mins <= 0) 0 else mins * 60
                 sleepTimerTriggeredNotice = false
@@ -1354,6 +1377,7 @@ private fun PlayerSettingBadge(
 fun PlayerSettingsBottomSheet(
     settings: PlayerSettingsState,
     activeMirror: PlayerMirror,
+    mirrorHealthMap: Map<PlayerMirror, MirrorHealthSnapshot> = emptyMap(),
     sleepTimerRemainingSeconds: Int = 0,
     isTouchLocked: Boolean = false,
     onSelectQuality: (VideoQuality) -> Unit,
@@ -1361,6 +1385,7 @@ fun PlayerSettingsBottomSheet(
     onSelectAudioPreset: (AudioTrackPreset) -> Unit,
     onSelectDetectedTrack: (Int) -> Unit,
     onSelectMirror: (PlayerMirror) -> Unit,
+    onSelectSourceMode: (SourceSelectionMode) -> Unit = {},
     onSelectSleepTimerMinutes: (Int) -> Unit = {},
     onEnableTouchLock: () -> Unit = {},
     onDismiss: () -> Unit
@@ -1387,6 +1412,7 @@ fun PlayerSettingsBottomSheet(
         PlayerSettingsContent(
             settings = settings,
             activeMirror = activeMirror,
+            mirrorHealthMap = mirrorHealthMap,
             sleepTimerRemainingSeconds = sleepTimerRemainingSeconds,
             isTouchLocked = isTouchLocked,
             onSelectQuality = onSelectQuality,
@@ -1394,6 +1420,7 @@ fun PlayerSettingsBottomSheet(
             onSelectAudioPreset = onSelectAudioPreset,
             onSelectDetectedTrack = onSelectDetectedTrack,
             onSelectMirror = onSelectMirror,
+            onSelectSourceMode = onSelectSourceMode,
             onSelectSleepTimerMinutes = onSelectSleepTimerMinutes,
             onEnableTouchLock = onEnableTouchLock,
             modifier = Modifier
@@ -1410,6 +1437,7 @@ fun PlayerSettingsBottomSheet(
 fun PlayerSettingsContent(
     settings: PlayerSettingsState,
     activeMirror: PlayerMirror,
+    mirrorHealthMap: Map<PlayerMirror, MirrorHealthSnapshot> = emptyMap(),
     sleepTimerRemainingSeconds: Int = 0,
     isTouchLocked: Boolean = false,
     onSelectQuality: (VideoQuality) -> Unit,
@@ -1417,6 +1445,7 @@ fun PlayerSettingsContent(
     onSelectAudioPreset: (AudioTrackPreset) -> Unit,
     onSelectDetectedTrack: (Int) -> Unit,
     onSelectMirror: (PlayerMirror) -> Unit,
+    onSelectSourceMode: (SourceSelectionMode) -> Unit = {},
     onSelectSleepTimerMinutes: (Int) -> Unit = {},
     onEnableTouchLock: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -1586,17 +1615,37 @@ fun PlayerSettingsContent(
             }
         }
 
-        // 4. Mirror Source Selector
+        // 4. Auto / Manual Source & Mirror Selector
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             SettingsSectionTitle(
                 icon = Icons.Rounded.SwapHoriz,
-                title = "Источник видео",
+                title = "Источник видео (${settings.sourceSelectionMode.shortLabel})",
                 accent = colors.warning
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PlayerMirror.entries.forEach { mirror ->
+                SourceSelectionMode.entries.forEach { mode ->
                     SelectableSettingChip(
-                        label = mirror.label,
+                        label = mode.shortLabel,
+                        selected = settings.sourceSelectionMode == mode,
+                        activeBrush = colors.accentBrush,
+                        selectedTextColor = colors.onAccent,
+                        onClick = { onSelectSourceMode(mode) }
+                    )
+                }
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                PlayerMirror.entries.forEach { mirror ->
+                    val snap = mirrorHealthMap[mirror]
+                    val label = if (snap != null && snap.ewmaLatencyMs > 0L) {
+                        "${mirror.label} · ${snap.badgeText}"
+                    } else {
+                        mirror.label
+                    }
+                    SelectableSettingChip(
+                        label = label,
                         selected = activeMirror == mirror,
                         activeBrush = colors.accentBrush,
                         selectedTextColor = colors.onAccent,
@@ -2633,3 +2682,70 @@ private fun buildSelectPresetJs(keywords: List<String>): String {
 })();
 """.trimIndent()
 }
+
+@Composable
+private fun OfflineNativeVideoPlayerView(
+    filePath: String,
+    initialSeekSeconds: Long,
+    onPlaybackTimeReported: (positionSeconds: Long, durationSeconds: Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val latestReport by rememberUpdatedState(onPlaybackTimeReported)
+    var videoViewRef by remember(filePath) { mutableStateOf<android.widget.VideoView?>(null) }
+
+    LaunchedEffect(filePath, videoViewRef) {
+        val vv = videoViewRef ?: return@LaunchedEffect
+        while (true) {
+            delay(5000L)
+            runCatching {
+                if (vv.isPlaying) {
+                    val posSec = (vv.currentPosition / 1000L).coerceAtLeast(0L)
+                    val durSec = (vv.duration / 1000L).coerceAtLeast(0L)
+                    if (posSec > 0L) latestReport(posSec, durSec)
+                }
+            }
+        }
+    }
+
+    DisposableEffect(filePath) {
+        onDispose {
+            runCatching {
+                videoViewRef?.let { vv ->
+                    val posSec = (vv.currentPosition / 1000L).coerceAtLeast(0L)
+                    val durSec = (vv.duration / 1000L).coerceAtLeast(0L)
+                    if (posSec > 0L) latestReport(posSec, durSec)
+                    vv.stopPlayback()
+                }
+            }
+        }
+    }
+
+    Box(
+        modifier = modifier.background(Color.Black),
+        contentAlignment = Alignment.Center
+    ) {
+        AndroidView(
+            factory = { ctx ->
+                android.widget.VideoView(ctx).apply {
+                    val controller = android.widget.MediaController(ctx)
+                    controller.setAnchorView(this)
+                    setMediaController(controller)
+                    setVideoPath(filePath)
+                    setOnPreparedListener { mp ->
+                        mp.isLooping = false
+                        if (initialSeekSeconds > 5L) {
+                            seekTo((initialSeekSeconds * 1000L).toInt())
+                        }
+                        start()
+                    }
+                    videoViewRef = this
+                }
+            },
+            update = { vv ->
+                videoViewRef = vv
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+    }
+}
+

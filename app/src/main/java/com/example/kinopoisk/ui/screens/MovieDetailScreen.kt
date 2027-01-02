@@ -77,14 +77,23 @@ import coil.size.Precision
 import coil.size.Size
 import android.widget.Toast
 import androidx.compose.material.icons.rounded.CastConnected
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.rememberCoroutineScope
 import com.example.kinopoisk.data.CatalogMovie
 import com.example.kinopoisk.data.MovieCastMember
 import com.example.kinopoisk.data.MovieCollection
 import com.example.kinopoisk.data.MovieShareCardGenerator
 import com.example.kinopoisk.data.MovieTimecodeNote
+import com.example.kinopoisk.data.OfflineDownloadItem
+import com.example.kinopoisk.data.OfflineDownloadManager
+import com.example.kinopoisk.data.OfflineDownloadStatus
 import com.example.kinopoisk.data.PlaybackProgress
 import com.example.kinopoisk.data.SeriesProgressState
 import com.example.kinopoisk.domain.MediaType
@@ -136,6 +145,11 @@ fun MovieDetailScreen(
     onCreateMovieCollection: (name: String, emoji: String) -> Unit = { _, _ -> },
     onDeleteMovieCollection: (collectionId: String) -> Unit = {},
     onSendToPc: () -> Unit = {},
+    downloadItem: OfflineDownloadItem? = null,
+    onStartDownload: (quality: Int) -> Unit = {},
+    onCancelDownload: (String) -> Unit = {},
+    onDeleteDownload: (String) -> Unit = {},
+    onPlayOffline: (OfflineDownloadItem) -> Unit = {},
     onSelectRelatedMovie: (CatalogMovie) -> Unit,
     onSearchCastInCatalog: (String) -> Unit = {},
     onOpenAiSimilar: () -> Unit,
@@ -148,6 +162,7 @@ fun MovieDetailScreen(
     var synopsisExpanded by remember(movie.kpId) { mutableStateOf(false) }
     var selectedCastMember by remember(movie.kpId) { mutableStateOf<MovieCastMember?>(null) }
     var showCollectionsSheet by remember(movie.kpId) { mutableStateOf(false) }
+    var showDownloadQualityDialog by remember(movie.kpId) { mutableStateOf(false) }
     var isGeneratingCard by remember(movie.kpId) { mutableStateOf(false) }
 
     LaunchedEffect(movie.kpId) {
@@ -362,6 +377,92 @@ fun MovieDetailScreen(
                     onClick = { onWatchNow(hasResume) },
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                // Offline Download / Offline Play CTA row
+                if (downloadItem?.status == OfflineDownloadStatus.COMPLETED) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        MauveSecondaryButton(
+                            text = "Смотреть офлайн (${OfflineDownloadManager.formatBytes(downloadItem.totalBytes)})",
+                            leadingIcon = Icons.Rounded.DownloadDone,
+                            active = true,
+                            height = 46.dp,
+                            onClick = { onPlayOffline(downloadItem) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        MauveSecondaryButton(
+                            text = "Удалить",
+                            leadingIcon = Icons.Rounded.DeleteOutline,
+                            height = 46.dp,
+                            onClick = { onDeleteDownload(downloadItem.id) },
+                            modifier = Modifier.weight(0.45f)
+                        )
+                    }
+                } else if (downloadItem?.status == OfflineDownloadStatus.DOWNLOADING) {
+                    val pct = (downloadItem.progress * 100f).toInt()
+                    MauveSecondaryButton(
+                        text = "Скачивание $pct% · Отмена",
+                        leadingIcon = Icons.Rounded.Close,
+                        active = true,
+                        height = 46.dp,
+                        onClick = { onCancelDownload(downloadItem.id) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else {
+                    MauveSecondaryButton(
+                        text = if (downloadItem?.status == OfflineDownloadStatus.FAILED) {
+                            "Скачать снова (офлайн)"
+                        } else {
+                            "Скачать для офлайн-просмотра"
+                        },
+                        leadingIcon = Icons.Rounded.Download,
+                        height = 46.dp,
+                        onClick = { showDownloadQualityDialog = true },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                if (showDownloadQualityDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showDownloadQualityDialog = false },
+                        containerColor = colors.surfaceElevated,
+                        titleContentColor = colors.textPrimary,
+                        textContentColor = colors.textSecondary,
+                        title = { Text("Скачать для офлайн-просмотра") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Выберите качество MP4. Фильм сохранится в «Загрузки» и будет работать без интернета.")
+                                listOf(
+                                    360 to "360p · Компактно",
+                                    480 to "480p · Стандарт",
+                                    720 to "720p HD · Рекомендуется",
+                                    1080 to "1080p Full HD"
+                                ).forEach { (q, lbl) ->
+                                    MauveSecondaryButton(
+                                        text = lbl,
+                                        leadingIcon = Icons.Rounded.Download,
+                                        active = q == 720,
+                                        height = 42.dp,
+                                        onClick = {
+                                            showDownloadQualityDialog = false
+                                            onStartDownload(q)
+                                            Toast.makeText(context, "Загрузка ${q}p запущена", Toast.LENGTH_SHORT).show()
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+                        },
+                        confirmButton = {},
+                        dismissButton = {
+                            TextButton(onClick = { showDownloadQualityDialog = false }) {
+                                Text("Отмена", color = colors.accent)
+                            }
+                        }
+                    )
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),

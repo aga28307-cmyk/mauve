@@ -72,6 +72,7 @@ import com.example.kinopoisk.ui.theme.MauveTokens
 fun CinemaSideDrawerContent(
     uiState: KinopoiskUiState,
     isFavoritesSelected: Boolean,
+    isDownloadsSelected: Boolean = false,
     showCloseButton: Boolean,
     onClose: () -> Unit,
     onOpenAccountSheet: () -> Unit,
@@ -80,6 +81,7 @@ fun CinemaSideDrawerContent(
     onOpenAppSettings: () -> Unit,
     onOpenAiAdvisor: () -> Unit,
     onOpenFavorites: () -> Unit,
+    onOpenDownloads: () -> Unit = {},
     onOpenWishlistImport: () -> Unit,
     onPlayRandomMovie: () -> Unit,
     onToggleIncognitoMode: () -> Unit = {},
@@ -250,6 +252,24 @@ fun CinemaSideDrawerContent(
 
         // Group 1: Discovery & Collections (short, crisp rows)
         TelegramGroupedSection(title = "Библиотека") {
+            val completedDlCount = uiState.offlineDownloads.count {
+                it.status == com.example.kinopoisk.data.OfflineDownloadStatus.COMPLETED
+            }
+            val activeDlCount = uiState.offlineDownloads.count {
+                it.status == com.example.kinopoisk.data.OfflineDownloadStatus.DOWNLOADING
+            }
+            val dlTrailing = if (activeDlCount > 0) "$completedDlCount+$activeDlCount" else "$completedDlCount"
+            TelegramSettingsRow(
+                icon = Icons.Rounded.Download,
+                title = "Загрузки (Офлайн)",
+                trailingText = dlTrailing,
+                highlighted = isDownloadsSelected || activeDlCount > 0,
+                onClick = {
+                    onOpenDownloads()
+                    onClose()
+                },
+                showDivider = true
+            )
             TelegramSettingsRow(
                 icon = Icons.Rounded.Bookmark,
                 title = "Избранное",

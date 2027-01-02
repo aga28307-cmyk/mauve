@@ -4,6 +4,7 @@
 #import "MVLocalProxy.h"
 #import "MVStore.h"
 #import "MVSourcesService.h"
+#import "MVDownloadManager.h"
 #import "MVLog.h"
 
 static void *kMVPlayerItemStatusContext = &kMVPlayerItemStatusContext;
@@ -198,24 +199,28 @@ static void *kMVPlayerItemStatusContext = &kMVPlayerItemStatusContext;
     self.cleanedUp = NO;
     [self configureAudioSessionForPlayback];
 
-    MVLocalProxy *proxy = [MVLocalProxy shared];
-    if (!proxy.running) {
-        [proxy start];
-    }
-    if (!proxy.running) {
-        NSString *msg = proxy.startErrorMessage ?: @"Локальный HLS-прокси не запущен.";
-        MVLog(@"Player: aborting play, proxy not running: %@", msg);
-        dispatch_async(dispatch_get_main_queue(), ^{
-            UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Ошибка прокси"
-                                                                        message:msg
-                                                                 preferredStyle:UIAlertControllerStyleAlert];
-            [ac addAction:[UIAlertAction actionWithTitle:@"Закрыть" style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) {
-                (void)a;
-                [self dismissViewControllerAnimated:YES completion:nil];
-            }]];
-            [self presentViewController:ac animated:YES completion:nil];
-        });
-        return;
+    BOOL hasLocalFile = (self.context.localFilePath.length > 0 &&
+                         [[NSFileManager defaultManager] fileExistsAtPath:self.context.localFilePath]);
+    if (!hasLocalFile) {
+        MVLocalProxy *proxy = [MVLocalProxy shared];
+        if (!proxy.running) {
+            [proxy start];
+        }
+        if (!proxy.running) {
+            NSString *msg = proxy.startErrorMessage ?: @"Локальный прокси не запущен.";
+            MVLog(@"Player: aborting play, proxy not running: %@", msg);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Ошибка прокси"
+                                                                            message:msg
+                                                                     preferredStyle:UIAlertControllerStyleAlert];
+                [ac addAction:[UIAlertAction actionWithTitle:@"Закрыть" style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) {
+                    (void)a;
+                    [self dismissViewControllerAnimated:YES completion:nil];
+                }]];
+                [self presentViewController:ac animated:YES completion:nil];
+            });
+            return;
+        }
     }
 
     [self loadCurrentContextIntoPlayer];
@@ -225,17 +230,28 @@ static void *kMVPlayerItemStatusContext = &kMVPlayerItemStatusContext;
     [self detachItemObservers];
     self.didInitialSeek = NO;
 
-    NSURL *playURL = [[MVLocalProxy shared] playURLForRawHls:self.context.rawHls
-                                                       audio:self.context.audioIndex
-                                                   maxHeight:self.context.maxHeight];
+    NSURL *playURL = nil;
+    NSString *modeLabel = @"HLS";
+    if (self.context.localFilePath.length > 0 &&
+        [[NSFileManager defaultManager] fileExistsAtPath:self.context.localFilePath]) {
+        playURL = [NSURL fileURLWithPath:self.context.localFilePath];
+        modeLabel = @"OFFLINE_FILE";
+    } else if (self.context.rawMp4.length > 0) {
+        playURL = [[MVLocalProxy shared] playURLForRawMp4:self.context.rawMp4];
+        modeLabel = @"MP4";
+    } else {
+        playURL = [[MVLocalProxy shared] playURLForRawHls:self.context.rawHls
+                                                    audio:self.context.audioIndex
+                                                maxHeight:self.context.maxHeight];
+    }
     if (!playURL) {
-        MVLog(@"Player: failed to build local play URL for kpId=%@", self.context.kpId);
+        MVLog(@"Player: failed to build play URL for kpId=%@", self.context.kpId);
         [self showPlaybackErrorAlert:@"Не удалось сформировать ссылку на поток."];
         return;
     }
 
-    MVLog(@"Player: loading kpId=%@ s=%ld e=%@ a=%ld h=%ld url=%@",
-          self.context.kpId, (long)self.context.season, self.context.episode ?: @"0",
+    MVLog(@"Player [%@]: loading kpId=%@ s=%ld e=%@ a=%ld h=%ld url=%@",
+          modeLabel, self.context.kpId, (long)self.context.season, self.context.episode ?: @"0",
           (long)self.context.audioIndex, (long)self.context.maxHeight, playURL.absoluteString);
 
     AVPlayerItem *item = [AVPlayerItem playerItemWithURL:playURL];
@@ -380,6 +396,15 @@ static void *kMVPlayerItemStatusContext = &kMVPlayerItemStatusContext;
                   (long)(ev ? ev.errorStatusCode : 0),
                   ev.errorComment ?: @"-",
                   ev.URI ?: @"-");
+            // Auto-fallback from MP4 -> HLS if MP4 stream failed on this device/network
+            if (self.context.localFilePath.length == 0 &&
+                self.context.rawMp4.length > 0 &&
+                self.context.rawHls.length > 0) {
+                MVLog(@"Player: auto-falling back from MP4 to HLS for kpId=%@", self.context.kpId);
+                self.context.rawMp4 = nil;
+                [self loadCurrentContextIntoPlayer];
+                return;
+            }
             NSString *msg = err.localizedDescription ?: @"Не удалось загрузить видеопоток.";
             [self showPlaybackErrorAlert:msg];
         }
@@ -551,6 +576,8 @@ static void *kMVPlayerItemStatusContext = &kMVPlayerItemStatusContext;
     if (!ep) return;
     self.context.season = season;
     self.context.episode = ep.episode;
+    self.context.localFilePath = [[MVDownloadManager shared] completedFilePathForKpId:self.context.kpId season:season episode:ep.episode];
+    self.context.rawMp4 = [ep mp4ForAudioIndex:self.context.audioIndex maxHeight:self.context.maxHeight];
     self.context.rawHls = [ep hlsForAudioIndex:self.context.audioIndex];
     self.context.resumeSeconds = 0;
     [self loadCurrentContextIntoPlayer];

@@ -71,6 +71,24 @@ static BOOL MVBool(id obj) {
 
 @end
 
+static NSString *MVPickMp4FromMap(NSDictionary<NSNumber *, NSString *> *map, NSInteger maxHeight) {
+    if (![map isKindOfClass:[NSDictionary class]] || map.count == 0) return @"";
+    NSInteger target = maxHeight > 0 ? maxHeight : 720;
+    NSString *exact = map[@(target)];
+    if (exact.length > 0) return exact;
+
+    NSArray<NSNumber *> *keys = [map.allKeys sortedArrayUsingSelector:@selector(compare:)];
+    NSNumber *bestUnder = nil;
+    for (NSNumber *q in keys) {
+        if (q.integerValue <= target) {
+            bestUnder = q;
+        }
+    }
+    if (bestUnder && map[bestUnder].length > 0) return map[bestUnder];
+    NSNumber *lowest = keys.firstObject;
+    return (lowest && map[lowest].length > 0) ? map[lowest] : @"";
+}
+
 @implementation MVEpisode
 - (NSString *)hlsForAudioIndex:(NSInteger)audioIndex {
     if (self.audioHlsUrls.count > 0) {
@@ -83,12 +101,25 @@ static BOOL MVBool(id obj) {
     }
     return self.rawHls ?: @"";
 }
+
+- (NSString *)mp4ForAudioIndex:(NSInteger)audioIndex maxHeight:(NSInteger)maxHeight {
+    if (self.audioMp4Maps.count == 0) return @"";
+    NSDictionary<NSNumber *, NSString *> *map = nil;
+    if (audioIndex >= 0 && (NSUInteger)audioIndex < self.audioMp4Maps.count) {
+        map = self.audioMp4Maps[(NSUInteger)audioIndex];
+    }
+    if (map.count == 0) map = self.audioMp4Maps.firstObject;
+    return MVPickMp4FromMap(map, maxHeight);
+}
 @end
 
 @implementation MVSeason
 @end
 
 @implementation MVFallbackLink
+@end
+
+@implementation MVSourceCandidate
 @end
 
 @implementation MVSources
@@ -101,8 +132,10 @@ static BOOL MVBool(id obj) {
         _kind = @"none";
         _movieAudioNames = @[];
         _movieAudioHlsUrls = @[];
+        _movieAudioMp4Maps = @[];
         _seasons = @[];
         _fallbacks = @[];
+        _candidates = @[];
     }
     return self;
 }
@@ -117,6 +150,16 @@ static BOOL MVBool(id obj) {
         if (first.length > 0) return first;
     }
     return self.movieRawHls ?: @"";
+}
+
+- (NSString *)movieMp4ForAudioIndex:(NSInteger)audioIndex maxHeight:(NSInteger)maxHeight {
+    if (self.movieAudioMp4Maps.count == 0) return @"";
+    NSDictionary<NSNumber *, NSString *> *map = nil;
+    if (audioIndex >= 0 && (NSUInteger)audioIndex < self.movieAudioMp4Maps.count) {
+        map = self.movieAudioMp4Maps[(NSUInteger)audioIndex];
+    }
+    if (map.count == 0) map = self.movieAudioMp4Maps.firstObject;
+    return MVPickMp4FromMap(map, maxHeight);
 }
 @end
 

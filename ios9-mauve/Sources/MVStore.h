@@ -36,6 +36,12 @@
 - (NSString *)handoffPin;
 - (void)setHandoffPin:(NSString *)pin;
 
+// Source selection mode ("auto" or "manual") & manual sourceId
+- (NSString *)sourceSelectionMode;
+- (void)setSourceSelectionMode:(NSString *)mode;
+- (NSString *)manualSourceId;
+- (void)setManualSourceId:(NSString *)sourceId;
+
 // Formatting helpers
 + (NSString *)formatTime:(double)seconds;
 + (NSString *)formatDurationMinutes:(NSInteger)seconds;

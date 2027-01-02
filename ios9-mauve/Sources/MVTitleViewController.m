@@ -1,5 +1,6 @@
 #import "MVTitleViewController.h"
 #import "MVStore.h"
+#import "MVDownloadManager.h"
 #import "MVCatalogService.h"
 #import "MVSourcesService.h"
 #import "MVImageLoader.h"
@@ -58,7 +59,20 @@
         ![self.movie.title hasPrefix:@"Сериал #"]) {
         [self fetchSynopsis];
     }
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(downloadsDidChange)
+                                                 name:kMVDownloadsDidChangeNotification
+                                               object:nil];
     [self loadSourcesRefresh:NO];
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+}
+
+- (void)downloadsDidChange {
+    [self rebuildHeader];
+    [self.tableView reloadData];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -363,21 +377,33 @@
 
     // Build action buttons
     NSMutableArray<UIButton *> *buttons = [NSMutableArray array];
-    BOOL isMovieReady = (!self.loadingSources && [self.sources.kind isEqualToString:@"movie"] && self.sources.movieRawHls.length > 0);
+    BOOL isMovieReady = (!self.loadingSources && [self.sources.kind isEqualToString:@"movie"] &&
+                         (self.sources.movieRawHls.length > 0 || [self.sources movieMp4ForAudioIndex:self.selectedAudioIndex maxHeight:self.selectedQuality].length > 0));
     BOOL isSeriesReady = (!self.loadingSources && [self.sources.kind isEqualToString:@"series"] && self.sources.seasons.count > 0);
-    BOOL isCleanNative = ([self.sources.providerName isEqualToString:@"Turbo"] && (isMovieReady || isSeriesReady));
-    BOOL hasWebFallbacks = (!self.loadingSources && self.sources.fallbacks.count > 0);
 
-    // When Turbo clean native HLS is available: primary button is hardware AVPlayer (0% ads, no 5-min cutoff!).
-    // Otherwise (Collaps only or web-only): primary button is ad-blocked Web Player so user avoids Collaps 5-min stub.
-    if (isCleanNative) {
-        if (isMovieReady) {
+    // 1. Offline file check (works even with Wi-Fi off!)
+    MVDownloadItem *movieDl = [[MVDownloadManager shared] downloadForKpId:self.movie.kpId season:0 episode:@"0"];
+    NSString *offlineMoviePath = [[MVDownloadManager shared] completedFilePathForKpId:self.movie.kpId season:0 episode:@"0"];
+    if (offlineMoviePath.length > 0) {
+        NSString *offTitle = [NSString stringWithFormat:@"▶ Смотреть офлайн (%@)",
+                              [MVDownloadManager formatBytes:movieDl.totalBytes]];
+        [buttons addObject:[self makeButtonWithTitle:offTitle primary:YES target:self action:@selector(playOfflineMovieTapped)]];
+    }
+
+    // 2. Active source (Auto-selected live working source OR user's Manual choice)
+    MVSourceCandidate *activeCand = [self activeSourceCandidate];
+    if (activeCand) {
+        BOOL primaryPlay = (offlineMoviePath.length == 0);
+        if ([activeCand.mode isEqualToString:@"web"]) {
+            NSString *webTitle = [NSString stringWithFormat:@"▶ Смотреть (%@)", activeCand.label ?: @"Веб-плеер"];
+            [buttons addObject:[self makeButtonWithTitle:webTitle primary:primaryPlay target:self action:@selector(playActiveSourceTapped)]];
+        } else if (isMovieReady) {
             MVProgress *prog = [[MVStore shared] progressForKpId:self.movie.kpId season:0 episode:@"0"];
             BOOL canResume = (prog && prog.position > 10.0 && !prog.watched);
             NSString *playTitle = canResume
                 ? [NSString stringWithFormat:@"▶ Продолжить с %@", [MVStore formatTime:prog.position]]
-                : @"▶ Смотреть (без рекламы)";
-            [buttons addObject:[self makeButtonWithTitle:playTitle primary:YES target:self action:@selector(playMovieTapped)]];
+                : @"▶ Смотреть";
+            [buttons addObject:[self makeButtonWithTitle:playTitle primary:primaryPlay target:self action:@selector(playActiveSourceTapped)]];
             if (canResume) {
                 [buttons addObject:[self makeButtonWithTitle:@"С начала" primary:NO target:self action:@selector(playMovieFromStartTapped)]];
             }
@@ -387,42 +413,34 @@
                 NSString *contTitle = latest.watched
                     ? [NSString stringWithFormat:@"▶ Продолжить (С%ld)", (long)latest.season]
                     : [NSString stringWithFormat:@"▶ Продолжить С%ld Е%@ (%@)", (long)latest.season, latest.episode, [MVStore formatTime:latest.position]];
-                [buttons addObject:[self makeButtonWithTitle:contTitle primary:YES target:self action:@selector(continueSeriesTapped)]];
+                [buttons addObject:[self makeButtonWithTitle:contTitle primary:primaryPlay target:self action:@selector(continueSeriesTapped)]];
             } else {
-                MVSeason *firstSeason = [self currentSeasonObject];
-                if (firstSeason && firstSeason.episodes.count > 0) {
-                    [buttons addObject:[self makeButtonWithTitle:@"▶ Смотреть (без рекламы)" primary:YES target:self action:@selector(playFirstEpisodeTapped)]];
-                }
+                [buttons addObject:[self makeButtonWithTitle:@"▶ Смотреть 1 серию" primary:primaryPlay target:self action:@selector(playFirstEpisodeTapped)]];
             }
         }
-        if (hasWebFallbacks) {
-            [buttons addObject:[self makeButtonWithTitle:@"Веб-плеер" primary:NO target:self action:@selector(openWebPlayerTapped)]];
-        }
-    } else {
-        if (hasWebFallbacks) {
-            MVFallbackLink *firstFb = self.sources.fallbacks.firstObject;
-            NSString *webName = firstFb.label.length > 0 ? firstFb.label : (firstFb.type.length > 0 ? firstFb.type : @"Веб-плеер");
-            NSString *webTitle = [NSString stringWithFormat:@"▶ Смотреть (%@)", webName];
-            [buttons addObject:[self makeButtonWithTitle:webTitle primary:YES target:self action:@selector(openWebPlayerTapped)]];
-        }
-        if (isMovieReady) {
-            MVProgress *prog = [[MVStore shared] progressForKpId:self.movie.kpId season:0 episode:@"0"];
-            BOOL canResume = (prog && prog.position > 10.0 && !prog.watched);
-            NSString *playTitle = canResume
-                ? [NSString stringWithFormat:@"▶ AVPlayer с %@", [MVStore formatTime:prog.position]]
-                : @"▶ AVPlayer (HLS)";
-            [buttons addObject:[self makeButtonWithTitle:playTitle primary:!hasWebFallbacks target:self action:@selector(playMovieTapped)]];
-            if (canResume) {
-                [buttons addObject:[self makeButtonWithTitle:@"С начала" primary:NO target:self action:@selector(playMovieFromStartTapped)]];
-            }
-        } else if (isSeriesReady) {
-            MVProgress *latest = [[MVStore shared] latestSeriesProgressForKpId:self.movie.kpId];
-            if (latest && latest.season > 0) {
-                NSString *contTitle = latest.watched
-                    ? [NSString stringWithFormat:@"▶ Продолжить (С%ld)", (long)latest.season]
-                    : [NSString stringWithFormat:@"▶ Продолжить С%ld Е%@ (%@)", (long)latest.season, latest.episode, [MVStore formatTime:latest.position]];
-                [buttons addObject:[self makeButtonWithTitle:contTitle primary:!hasWebFallbacks target:self action:@selector(continueSeriesTapped)]];
-            }
+    }
+
+    // 3. Auto / Manual Source Picker button
+    if (!self.loadingSources && self.sources.candidates.count > 0) {
+        BOOL isAuto = [[[MVStore shared] sourceSelectionMode] isEqualToString:@"auto"];
+        NSString *shortName = [self shortLabelForCandidate:activeCand];
+        NSString *srcBtnTitle = isAuto
+            ? [NSString stringWithFormat:@"Авто: %@ ▾", shortName]
+            : [NSString stringWithFormat:@"Ручной: %@ ▾", shortName];
+        [buttons addObject:[self makeButtonWithTitle:srcBtnTitle primary:NO target:self action:@selector(pickSourceModeTapped:)]];
+    }
+
+    // 4. Offline Download button for movies
+    if (![self.sources.kind isEqualToString:@"series"]) {
+        NSString *dlMp4 = [self.sources movieMp4ForAudioIndex:self.selectedAudioIndex maxHeight:self.selectedQuality];
+        if (movieDl && [movieDl.status isEqualToString:@"downloading"]) {
+            NSInteger pct = (NSInteger)llround(movieDl.progress * 100.0);
+            NSString *dlTitle = [NSString stringWithFormat:@"↓ %ld%% (Отмена)", (long)pct];
+            [buttons addObject:[self makeButtonWithTitle:dlTitle primary:NO target:self action:@selector(downloadButtonTapped:)]];
+        } else if (offlineMoviePath.length > 0) {
+            [buttons addObject:[self makeButtonWithTitle:@"Удалить офлайн" primary:NO target:self action:@selector(downloadButtonTapped:)]];
+        } else if (dlMp4.length > 0) {
+            [buttons addObject:[self makeButtonWithTitle:@"↓ Скачать" primary:NO target:self action:@selector(downloadButtonTapped:)]];
         }
     }
 
@@ -463,7 +481,7 @@
         UILabel *epHdr = [[UILabel alloc] initWithFrame:CGRectMake(pad + 4.0, totalH, contentW - 8.0, 26.0)];
         MVSeason *curSeason = [self currentSeasonObject];
         NSInteger watchedCnt = [[MVStore shared] watchedCountForKpId:self.movie.kpId season:curSeason.season];
-        epHdr.text = [NSString stringWithFormat:@"Сезон %ld — просмотрено %ld из %lu (свайп для отметки)",
+        epHdr.text = [NSString stringWithFormat:@"Сезон %ld — просмотрено %ld из %lu (свайп: отметка / скачать)",
                       (long)curSeason.season, (long)watchedCnt, (unsigned long)curSeason.episodes.count];
         epHdr.textColor = [UIColor colorWithRed:0xF2/255.0 green:0xEA/255.0 blue:0xEE/255.0 alpha:1.0];
         epHdr.font = [UIFont boldSystemFontOfSize:16.0];
@@ -473,6 +491,167 @@
 
     header.frame = CGRectMake(0, 0, width, totalH);
     self.tableView.tableHeaderView = header;
+}
+
+#pragma mark - Source Selection (Auto / Manual) & Downloads
+
+- (MVSourceCandidate *)activeSourceCandidate {
+    if (!self.sources || self.sources.candidates.count == 0) return nil;
+    NSString *mode = [[MVStore shared] sourceSelectionMode];
+    if ([mode isEqualToString:@"manual"]) {
+        NSString *wanted = [[MVStore shared] manualSourceId];
+        for (MVSourceCandidate *c in self.sources.candidates) {
+            if ([c.sourceId isEqualToString:wanted]) return c;
+        }
+    }
+    return self.sources.autoSelectedCandidate ?: self.sources.candidates.firstObject;
+}
+
+- (NSString *)shortLabelForCandidate:(MVSourceCandidate *)c {
+    if (!c) return @"Источник";
+    if ([c.sourceId isEqualToString:@"TURBO_MP4"]) return @"Turbo MP4";
+    if ([c.sourceId isEqualToString:@"TURBO_HLS"]) return @"Turbo HLS";
+    if ([c.sourceId isEqualToString:@"COLLAPS_HLS"]) return @"Collaps HLS";
+    if ([c.sourceId isEqualToString:@"TURBO_WEB"]) return @"Turbo Веб";
+    return c.label.length > 18 ? [[c.label substringToIndex:18] stringByAppendingString:@"…"] : (c.label ?: c.sourceId);
+}
+
+- (void)pickSourceModeTapped:(UIButton *)sender {
+    if (self.sources.candidates.count == 0) return;
+    BOOL isAuto = [[[MVStore shared] sourceSelectionMode] isEqualToString:@"auto"];
+    NSString *curManual = [[MVStore shared] manualSourceId];
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Источник видео"
+                                                                message:@"Автоподбор проверяет источники и выбирает рабочий. Можно переключить на ручной режим."
+                                                         preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    NSString *autoTitle = isAuto ? @"✓ Автоподбор рабочего источника" : @"Автоподбор рабочего источника";
+    [ac addAction:[UIAlertAction actionWithTitle:autoTitle style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        (void)a;
+        [[MVStore shared] setSourceSelectionMode:@"auto"];
+        [weakSelf rebuildHeader];
+    }]];
+
+    for (MVSourceCandidate *c in self.sources.candidates) {
+        NSString *badge = c.healthy
+            ? [NSString stringWithFormat:@"✓ %ld мс", (long)c.latencyMs]
+            : @"✕ сбой";
+        BOOL sel = (!isAuto && [curManual isEqualToString:c.sourceId]);
+        NSString *title = [NSString stringWithFormat:@"%@%@ (%@)",
+                           sel ? @"● " : @"",
+                           c.label ?: c.sourceId,
+                           badge];
+        [ac addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            (void)a;
+            [[MVStore shared] setSourceSelectionMode:@"manual"];
+            [[MVStore shared] setManualSourceId:c.sourceId];
+            [weakSelf rebuildHeader];
+        }]];
+    }
+    [ac addAction:[UIAlertAction actionWithTitle:@"Отмена" style:UIAlertActionStyleCancel handler:nil]];
+    ac.popoverPresentationController.sourceView = sender;
+    ac.popoverPresentationController.sourceRect = sender.bounds;
+    [self presentViewController:ac animated:YES completion:nil];
+}
+
+- (void)playActiveSourceTapped {
+    MVSourceCandidate *cand = [self activeSourceCandidate];
+    if (!cand) return;
+    if ([cand.mode isEqualToString:@"web"]) {
+        [self openWebPlayerForCandidate:cand];
+        return;
+    }
+    if ([self.sources.kind isEqualToString:@"series"]) {
+        MVProgress *latest = [[MVStore shared] latestSeriesProgressForKpId:self.movie.kpId];
+        if (latest && latest.season > 0) {
+            [self continueSeriesTapped];
+        } else {
+            [self playFirstEpisodeTapped];
+        }
+        return;
+    }
+    [self playMovieTapped];
+}
+
+- (void)openWebPlayerForCandidate:(MVSourceCandidate *)cand {
+    if (self.sources.fallbacks.count == 0) return;
+    NSInteger idx = 0;
+    for (NSUInteger i = 0; i < self.sources.fallbacks.count; i++) {
+        if ([self.sources.fallbacks[i].url isEqualToString:cand.url]) {
+            idx = (NSInteger)i;
+            break;
+        }
+    }
+    MVWebPlayerViewController *webVC = [[MVWebPlayerViewController alloc] initWithMovie:self.movie
+                                                                              fallbacks:self.sources.fallbacks
+                                                                           initialIndex:idx];
+    [self presentViewController:webVC animated:YES completion:nil];
+}
+
+- (void)playOfflineMovieTapped {
+    NSString *path = [[MVDownloadManager shared] completedFilePathForKpId:self.movie.kpId season:0 episode:@"0"];
+    if (path.length == 0) return;
+    MVProgress *prog = [[MVStore shared] progressForKpId:self.movie.kpId season:0 episode:@"0"];
+    double resume = (prog && prog.position > 10.0 && !prog.watched) ? prog.position : 0.0;
+    [self presentPlayerWithSeason:0 episode:@"0" rawHls:nil rawMp4:nil localFilePath:path resumeSec:resume];
+}
+
+- (void)downloadButtonTapped:(UIButton *)sender {
+    NSString *key = [MVDownloadManager keyForKpId:self.movie.kpId season:0 episode:@"0"];
+    MVDownloadItem *dl = [[MVDownloadManager shared] downloadForKpId:self.movie.kpId season:0 episode:@"0"];
+    if (dl && [dl.status isEqualToString:@"downloading"]) {
+        [[MVDownloadManager shared] cancelDownloadForKey:key];
+        return;
+    }
+    if (dl && [dl.status isEqualToString:@"completed"]) {
+        UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Офлайн-файл"
+                                                                    message:[NSString stringWithFormat:@"%@ · %ldp (%@)",
+                                                                             self.movie.title, (long)dl.quality,
+                                                                             [MVDownloadManager formatBytes:dl.totalBytes]]
+                                                             preferredStyle:UIAlertControllerStyleActionSheet];
+        [ac addAction:[UIAlertAction actionWithTitle:@"▶ Смотреть офлайн" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            (void)a;
+            [self playOfflineMovieTapped];
+        }]];
+        [ac addAction:[UIAlertAction actionWithTitle:@"Удалить с iPad" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+            (void)a;
+            [[MVDownloadManager shared] deleteDownloadForKey:key];
+        }]];
+        [ac addAction:[UIAlertAction actionWithTitle:@"Отмена" style:UIAlertActionStyleCancel handler:nil]];
+        ac.popoverPresentationController.sourceView = sender;
+        ac.popoverPresentationController.sourceRect = sender.bounds;
+        [self presentViewController:ac animated:YES completion:nil];
+        return;
+    }
+
+    // Pick quality to download
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Скачать для офлайн-просмотра"
+                                                                message:@"Выберите качество MP4 (рекомендуем 480p или 720p для iPad)"
+                                                         preferredStyle:UIAlertControllerStyleActionSheet];
+    NSArray<NSString *> *audioNames = [self currentAudioNames];
+    NSString *dubName = (audioNames.count > 0 && (NSUInteger)self.selectedAudioIndex < audioNames.count)
+        ? audioNames[self.selectedAudioIndex] : @"Основная";
+    __weak typeof(self) weakSelf = self;
+    NSArray<NSNumber *> *quals = @[@360, @480, @720, @1080];
+    for (NSNumber *qNum in quals) {
+        NSInteger q = qNum.integerValue;
+        NSString *u = [self.sources movieMp4ForAudioIndex:self.selectedAudioIndex maxHeight:q];
+        if (u.length == 0) continue;
+        NSString *lbl = (q == 720) ? @"720p HD (рекомендуется)" : [NSString stringWithFormat:@"%ldp MP4", (long)q];
+        [ac addAction:[UIAlertAction actionWithTitle:lbl style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            (void)a;
+            [[MVStore shared] saveMeta:weakSelf.movie];
+            [[MVDownloadManager shared] startDownloadForMovie:weakSelf.movie
+                                                       season:0
+                                                      episode:@"0"
+                                                          url:u
+                                                      quality:q
+                                                    audioName:dubName];
+        }]];
+    }
+    [ac addAction:[UIAlertAction actionWithTitle:@"Отмена" style:UIAlertActionStyleCancel handler:nil]];
+    ac.popoverPresentationController.sourceView = sender;
+    ac.popoverPresentationController.sourceRect = sender.bounds;
+    [self presentViewController:ac animated:YES completion:nil];
 }
 
 #pragma mark - Actions
@@ -698,7 +877,12 @@
     [self presentViewController:ac animated:YES completion:nil];
 }
 
-- (void)presentPlayerWithSeason:(NSInteger)season episode:(NSString *)episode rawHls:(NSString *)rawHls resumeSec:(double)resumeSec {
+- (void)presentPlayerWithSeason:(NSInteger)season
+                        episode:(NSString *)episode
+                         rawHls:(NSString *)rawHls
+                         rawMp4:(NSString *)rawMp4
+                  localFilePath:(NSString *)localFilePath
+                      resumeSec:(double)resumeSec {
     MVPlayContext *ctx = [[MVPlayContext alloc] init];
     ctx.kpId = self.movie.kpId;
     ctx.baseTitle = self.movie.title;
@@ -706,6 +890,8 @@
     ctx.season = season;
     ctx.episode = episode ?: @"0";
     ctx.rawHls = rawHls;
+    ctx.rawMp4 = rawMp4;
+    ctx.localFilePath = localFilePath;
     ctx.audioIndex = self.selectedAudioIndex;
     ctx.maxHeight = self.selectedQuality;
     ctx.resumeSeconds = resumeSec;
@@ -717,18 +903,43 @@
     }];
 }
 
+- (void)playMovieWithResume:(double)resume {
+    if (!self.sources) return;
+    MVSourceCandidate *cand = [self activeSourceCandidate];
+    NSString *mp4 = nil;
+    NSString *hls = nil;
+    if ([cand.sourceId isEqualToString:@"COLLAPS_HLS"]) {
+        hls = self.sources.collapsMovieRawHls.length > 0 ? self.sources.collapsMovieRawHls : self.sources.movieRawHls;
+    } else if ([cand.sourceId isEqualToString:@"TURBO_HLS"]) {
+        hls = [self.sources movieHlsForAudioIndex:self.selectedAudioIndex];
+    } else {
+        // Default / TURBO_MP4: prefer direct MP4 with HLS auto-fallback
+        mp4 = [self.sources movieMp4ForAudioIndex:self.selectedAudioIndex maxHeight:self.selectedQuality];
+        hls = [self.sources movieHlsForAudioIndex:self.selectedAudioIndex];
+    }
+    if (mp4.length == 0 && hls.length == 0) return;
+    [self presentPlayerWithSeason:0 episode:@"0" rawHls:hls rawMp4:mp4 localFilePath:nil resumeSec:resume];
+}
+
 - (void)playMovieTapped {
-    NSString *hls = [self.sources movieHlsForAudioIndex:self.selectedAudioIndex];
-    if (!self.sources || hls.length == 0) return;
     MVProgress *prog = [[MVStore shared] progressForKpId:self.movie.kpId season:0 episode:@"0"];
     double resume = (prog && prog.position > 10.0 && !prog.watched) ? prog.position : 0.0;
-    [self presentPlayerWithSeason:0 episode:@"0" rawHls:hls resumeSec:resume];
+    [self playMovieWithResume:resume];
 }
 
 - (void)playMovieFromStartTapped {
-    NSString *hls = [self.sources movieHlsForAudioIndex:self.selectedAudioIndex];
-    if (!self.sources || hls.length == 0) return;
-    [self presentPlayerWithSeason:0 episode:@"0" rawHls:hls resumeSec:0.0];
+    [self playMovieWithResume:0.0];
+}
+
+- (void)playEpisode:(MVEpisode *)ep season:(NSInteger)season resumeSec:(double)resumeSec {
+    if (!ep) return;
+    NSString *localPath = [[MVDownloadManager shared] completedFilePathForKpId:self.movie.kpId season:season episode:ep.episode];
+    MVSourceCandidate *cand = [self activeSourceCandidate];
+    NSString *mp4 = ([cand.sourceId isEqualToString:@"TURBO_HLS"] || [cand.sourceId isEqualToString:@"COLLAPS_HLS"])
+        ? nil
+        : [ep mp4ForAudioIndex:self.selectedAudioIndex maxHeight:self.selectedQuality];
+    NSString *hls = [ep hlsForAudioIndex:self.selectedAudioIndex];
+    [self presentPlayerWithSeason:season episode:ep.episode rawHls:hls rawMp4:mp4 localFilePath:localPath resumeSec:resumeSec];
 }
 
 - (void)playFirstEpisodeTapped {
@@ -737,7 +948,7 @@
     MVEpisode *ep = s.episodes[0];
     MVProgress *prog = [[MVStore shared] progressForKpId:self.movie.kpId season:s.season episode:ep.episode];
     double resume = (prog && !prog.watched && prog.position > 10.0) ? prog.position : 0.0;
-    [self presentPlayerWithSeason:s.season episode:ep.episode rawHls:[ep hlsForAudioIndex:self.selectedAudioIndex] resumeSec:resume];
+    [self playEpisode:ep season:s.season resumeSec:resume];
 }
 
 - (void)continueSeriesTapped {
@@ -751,17 +962,15 @@
             if ([ep.episode isEqualToString:latest.episode]) {
                 if (latest.watched) {
                     if (ei + 1 < s.episodes.count) {
-                        MVEpisode *nxt = s.episodes[ei + 1];
-                        [self presentPlayerWithSeason:s.season episode:nxt.episode rawHls:[nxt hlsForAudioIndex:self.selectedAudioIndex] resumeSec:0.0];
+                        [self playEpisode:s.episodes[ei + 1] season:s.season resumeSec:0.0];
                         return;
                     } else if (si + 1 < self.sources.seasons.count && self.sources.seasons[si + 1].episodes.count > 0) {
                         MVSeason *ns = self.sources.seasons[si + 1];
-                        MVEpisode *nxt = ns.episodes[0];
-                        [self presentPlayerWithSeason:ns.season episode:nxt.episode rawHls:[nxt hlsForAudioIndex:self.selectedAudioIndex] resumeSec:0.0];
+                        [self playEpisode:ns.episodes[0] season:ns.season resumeSec:0.0];
                         return;
                     }
                 }
-                [self presentPlayerWithSeason:s.season episode:ep.episode rawHls:[ep hlsForAudioIndex:self.selectedAudioIndex] resumeSec:(latest.watched ? 0.0 : latest.position)];
+                [self playEpisode:ep season:s.season resumeSec:(latest.watched ? 0.0 : latest.position)];
                 return;
             }
         }
@@ -788,7 +997,7 @@
         cell.detailTextLabel.textColor = [UIColor colorWithRed:0xA8/255.0 green:0x99/255.0 blue:0xA2/255.0 alpha:1.0];
         cell.detailTextLabel.font = [UIFont systemFontOfSize:13.0];
 
-        UILabel *accLbl = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 120.0, 24.0)];
+        UILabel *accLbl = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 140.0, 24.0)];
         accLbl.textAlignment = NSTextAlignmentRight;
         accLbl.font = [UIFont boldSystemFontOfSize:13.0];
         cell.accessoryView = accLbl;
@@ -800,12 +1009,18 @@
 
     MVSeason *s = [self currentSeasonObject];
     MVEpisode *ep = s.episodes[(NSUInteger)indexPath.row];
+    MVDownloadItem *dl = [[MVDownloadManager shared] downloadForKpId:self.movie.kpId season:s.season episode:ep.episode];
     cell.textLabel.text = [NSString stringWithFormat:@"Серия %@", ep.episode];
 
     NSMutableArray<NSString *> *subParts = [NSMutableArray array];
     if (ep.title.length > 0) [subParts addObject:ep.title];
     NSString *durStr = [MVStore formatDurationMinutes:ep.duration];
     if (durStr.length > 0) [subParts addObject:durStr];
+    if (dl && [dl.status isEqualToString:@"completed"]) {
+        [subParts addObject:[NSString stringWithFormat:@"Офлайн %@", [MVDownloadManager formatBytes:dl.totalBytes]]];
+    } else if (dl && [dl.status isEqualToString:@"downloading"]) {
+        [subParts addObject:[NSString stringWithFormat:@"Скачивание %ld%%", (long)llround(dl.progress * 100.0)]];
+    }
     cell.detailTextLabel.text = [subParts componentsJoinedByString:@" · "];
 
     UILabel *accLbl = (UILabel *)cell.accessoryView;
@@ -819,7 +1034,7 @@
             : [MVStore formatTime:prog.position];
         accLbl.textColor = [UIColor colorWithRed:0xC9/255.0 green:0xA6/255.0 blue:0xB6/255.0 alpha:1.0];
     } else {
-        accLbl.text = @"▶";
+        accLbl.text = (dl && [dl.status isEqualToString:@"completed"]) ? @"▶ Офлайн" : @"▶";
         accLbl.textColor = [UIColor colorWithRed:0xC9/255.0 green:0xA6/255.0 blue:0xB6/255.0 alpha:1.0];
     }
 
@@ -833,7 +1048,7 @@
     MVEpisode *ep = s.episodes[(NSUInteger)indexPath.row];
     MVProgress *prog = [[MVStore shared] progressForKpId:self.movie.kpId season:s.season episode:ep.episode];
     double resume = (prog && !prog.watched && prog.position > 10.0) ? prog.position : 0.0;
-    [self presentPlayerWithSeason:s.season episode:ep.episode rawHls:[ep hlsForAudioIndex:self.selectedAudioIndex] resumeSec:resume];
+    [self playEpisode:ep season:s.season resumeSec:resume];
 }
 
 - (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -863,6 +1078,37 @@
     toggle.backgroundColor = isWatched
         ? [UIColor colorWithRed:0x5A/255.0 green:0x46/255.0 blue:0x52/255.0 alpha:1.0]
         : [UIColor colorWithRed:0x4B/255.0 green:0x8B/255.0 blue:0x66/255.0 alpha:1.0];
+
+    NSString *dlKey = [MVDownloadManager keyForKpId:self.movie.kpId season:s.season episode:ep.episode];
+    MVDownloadItem *dl = [[MVDownloadManager shared] downloadForKpId:self.movie.kpId season:s.season episode:ep.episode];
+    NSString *epMp4 = [ep mp4ForAudioIndex:self.selectedAudioIndex maxHeight:self.selectedQuality];
+    if (dl && ([dl.status isEqualToString:@"completed"] || [dl.status isEqualToString:@"downloading"])) {
+        UITableViewRowAction *delAct = [UITableViewRowAction rowActionWithStyle:UITableViewRowActionStyleDestructive
+                                                                          title:([dl.status isEqualToString:@"downloading"] ? @"Отмена" : @"Удалить")
+                                                                        handler:^(UITableViewRowAction *action, NSIndexPath *ip) {
+            (void)action; (void)ip;
+            [[MVDownloadManager shared] deleteDownloadForKey:dlKey];
+        }];
+        return @[toggle, delAct];
+    } else if (epMp4.length > 0) {
+        NSArray<NSString *> *audioNames = [self currentAudioNames];
+        NSString *dubName = (audioNames.count > 0 && (NSUInteger)self.selectedAudioIndex < audioNames.count)
+            ? audioNames[self.selectedAudioIndex] : @"Основная";
+        UITableViewRowAction *dlAct = [UITableViewRowAction rowActionWithStyle:UITableViewRowActionStyleNormal
+                                                                         title:@"↓ Скачать"
+                                                                       handler:^(UITableViewRowAction *action, NSIndexPath *ip) {
+            (void)action; (void)ip;
+            [[MVStore shared] saveMeta:weakSelf.movie];
+            [[MVDownloadManager shared] startDownloadForMovie:weakSelf.movie
+                                                       season:s.season
+                                                      episode:ep.episode
+                                                          url:epMp4
+                                                      quality:weakSelf.selectedQuality
+                                                    audioName:dubName];
+        }];
+        dlAct.backgroundColor = [UIColor colorWithRed:0x7B/255.0 green:0x5A/255.0 blue:0x6B/255.0 alpha:1.0];
+        return @[toggle, dlAct];
+    }
     return @[toggle];
 }
 

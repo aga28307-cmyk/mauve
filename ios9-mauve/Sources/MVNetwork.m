@@ -1,8 +1,9 @@
 #import "MVNetwork.h"
 #import "MVLog.h"
 
+// iPad Safari UA passes Turbo (obrut.show), Kinobox, Collaps, Alloha & CDN checks (Chrome/126 without Sec-CH-UA returns 403 on Turbo)
 NSString *const kMVChromeUserAgent =
-    @"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+    @"Mozilla/5.0 (iPad; CPU OS 9_3_5 like Mac OS X) AppleWebKit/601.1.46 (KHTML, like Gecko) Version/9.0 Mobile/13G36 Safari/601.1";
 
 @interface MVNetwork () <NSURLSessionDelegate, NSURLSessionTaskDelegate>
 @property (nonatomic, strong) NSURLSession *session;

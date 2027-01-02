@@ -9,6 +9,8 @@
 @property (nonatomic, assign) NSInteger season;
 @property (nonatomic, copy) NSString *episode;
 @property (nonatomic, copy) NSString *rawHls;
+@property (nonatomic, copy) NSString *rawMp4;
+@property (nonatomic, copy) NSString *localFilePath;
 @property (nonatomic, assign) NSInteger audioIndex;
 @property (nonatomic, assign) NSInteger maxHeight;
 @property (nonatomic, assign) double resumeSeconds;

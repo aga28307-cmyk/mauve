@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="referrer" content="no-referrer" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; frame-src 'self' https:; connect-src 'self' https:; object-src 'none'; base-uri 'self';" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data: blob:; media-src 'self' https: blob:; frame-src 'self' https:; connect-src 'self' https:; object-src 'none'; base-uri 'self';" />
   <title>Mauve</title>
   <link rel="icon" type="image/svg+xml" href="./mauve-icon.svg" />
   <link rel="stylesheet" href="./tokens.css" />
@@ -94,6 +94,13 @@
               <span class="row-text"><span class="row-title">Избранное</span></span>
             </span>
             <span class="row-trailing" id="badgeFavorites">0</span>
+          </button>
+          <button class="inset-row with-icon" data-nav="downloads">
+            <span class="row-left">
+              <span class="row-icon">↓</span>
+              <span class="row-text"><span class="row-title">Загрузки (Офлайн)</span></span>
+            </span>
+            <span class="row-trailing" id="badgeDownloads">0</span>
           </button>
         </div>
       </div>
@@ -215,7 +222,7 @@
         </div>
       </div>
 
-      <div class="sidebar-version" id="sidebarVersion">Mauve v1.9.0</div>
+      <div class="sidebar-version" id="sidebarVersion">Mauve v1.10.0</div>
     </aside>
 
     <!-- Main Scrollable Viewport -->

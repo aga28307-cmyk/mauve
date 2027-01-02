@@ -25,7 +25,6 @@
     }
 
     NSString *body = [raw substringFromIndex:eyjRange.location];
-    // Strip PlayerJS salt markers like //dC90L3Q=, //Yi9iL2I=, //by9vL28=, //dS91L3U=, //ci9yL3I=
     NSRegularExpression *saltRe = [NSRegularExpression regularExpressionWithPattern:@"//[A-Za-z0-9+/]{4,24}=+"
                                                                             options:0
                                                                               error:nil];
@@ -53,7 +52,6 @@
     if (![fileStr isKindOfClass:[NSString class]] || fileStr.length == 0) return @"";
     NSString *s = [fileStr stringByReplacingOccurrencesOfString:@"\\/" withString:@"/"];
 
-    // Prefer [Auto]https://...m3u8
     NSRegularExpression *autoRe = [NSRegularExpression regularExpressionWithPattern:@"\\[Auto\\]((?:https?:)?//[^\\s,\"'<>]+\\.m3u8[^\\s,\"'<>]*)"
                                                                             options:NSRegularExpressionCaseInsensitive
                                                                               error:nil];
@@ -63,7 +61,6 @@
         return [u hasPrefix:@"//"] ? [@"https:" stringByAppendingString:u] : u;
     }
 
-    // Fallback: any .m3u8 URL in the string
     NSRegularExpression *anyRe = [NSRegularExpression regularExpressionWithPattern:@"((?:https?:)?//[^\\s,\"'<>\\]]+\\.m3u8[^\\s,\"'<>]*)"
                                                                            options:NSRegularExpressionCaseInsensitive
                                                                              error:nil];
@@ -73,6 +70,27 @@
         return [u hasPrefix:@"//"] ? [@"https:" stringByAppendingString:u] : u;
     }
     return @"";
+}
+
++ (NSDictionary<NSNumber *, NSString *> *)extractMp4MapFromFileString:(NSString *)fileStr {
+    NSMutableDictionary<NSNumber *, NSString *> *map = [NSMutableDictionary dictionary];
+    if (![fileStr isKindOfClass:[NSString class]] || fileStr.length == 0) return @{};
+    NSString *s = [fileStr stringByReplacingOccurrencesOfString:@"\\/" withString:@"/"];
+
+    NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:@"\\[(\\d{3,4})p\\]((?:https?:)?//[^\\s,\"'<>\\]]+\\.mp4[^\\s,\"'<>\\]]*)"
+                                                                        options:NSRegularExpressionCaseInsensitive
+                                                                          error:nil];
+    NSArray<NSTextCheckingResult *> *matches = [re matchesInString:s options:0 range:NSMakeRange(0, s.length)];
+    for (NSTextCheckingResult *m in matches) {
+        if (m.numberOfRanges < 3) continue;
+        NSInteger q = [[s substringWithRange:[m rangeAtIndex:1]] integerValue];
+        NSString *u = [s substringWithRange:[m rangeAtIndex:2]];
+        if ([u hasPrefix:@"//"]) u = [@"https:" stringByAppendingString:u];
+        if (q > 0 && u.length > 0) {
+            map[@(q)] = u;
+        }
+    }
+    return [map copy];
 }
 
 + (NSString *)cleanDubTitle:(id)rawTitle fallbackIndex:(NSUInteger)idx {
@@ -114,14 +132,16 @@
     id fileField = config[@"file"];
     if ([fileField isKindOfClass:[NSString class]]) {
         NSString *hls = [self extractHlsUrlFromFileString:(NSString *)fileField];
-        if (hls.length == 0) return nil;
+        NSDictionary<NSNumber *, NSString *> *mp4s = [self extractMp4MapFromFileString:(NSString *)fileField];
+        if (hls.length == 0 && mp4s.count == 0) return nil;
         MVSources *src = [[MVSources alloc] init];
         src.providerName = @"Turbo";
         src.kind = @"movie";
         src.movieRawHls = hls;
         src.movieAudioNames = @[@"Основная"];
-        src.movieAudioHlsUrls = @[hls];
-        MVLog(@"TurboParser: parsed direct single-stream movie");
+        src.movieAudioHlsUrls = hls.length > 0 ? @[hls] : @[];
+        src.movieAudioMp4Maps = @[mp4s];
+        MVLog(@"TurboParser: parsed direct single-stream movie (hls=%d mp4=%lu)", hls.length > 0, (unsigned long)mp4s.count);
         return src;
     }
 
@@ -129,7 +149,6 @@
     NSArray *items = (NSArray *)fileField;
     if (items.count == 0) return nil;
 
-    // Detect series (items have @"folder" arrays) vs movie (items have @"file" strings)
     BOOL hasFolders = NO;
     for (id it in items) {
         if ([it isKindOfClass:[NSDictionary class]] && [it[@"folder"] isKindOfClass:[NSArray class]]) {
@@ -141,27 +160,30 @@
     if (!hasFolders) {
         NSMutableArray<NSString *> *audioNames = [NSMutableArray array];
         NSMutableArray<NSString *> *audioUrls = [NSMutableArray array];
+        NSMutableArray<NSDictionary<NSNumber *, NSString *> *> *audioMp4Maps = [NSMutableArray array];
         for (NSUInteger i = 0; i < items.count; i++) {
             id it = items[i];
             if (![it isKindOfClass:[NSDictionary class]]) continue;
             NSString *hls = [self extractHlsUrlFromFileString:it[@"file"]];
-            if (hls.length == 0) continue;
+            NSDictionary<NSNumber *, NSString *> *mp4s = [self extractMp4MapFromFileString:it[@"file"]];
+            if (hls.length == 0 && mp4s.count == 0) continue;
             [audioNames addObject:[self cleanDubTitle:it[@"title"] fallbackIndex:audioNames.count]];
-            [audioUrls addObject:hls];
+            [audioUrls addObject:hls ?: @""];
+            [audioMp4Maps addObject:mp4s ?: @{}];
         }
-        if (audioUrls.count == 0) return nil;
+        if (audioNames.count == 0) return nil;
 
         MVSources *src = [[MVSources alloc] init];
         src.providerName = @"Turbo";
         src.kind = @"movie";
-        src.movieRawHls = audioUrls.firstObject;
+        src.movieRawHls = audioUrls.firstObject ?: @"";
         src.movieAudioNames = [audioNames copy];
         src.movieAudioHlsUrls = [audioUrls copy];
-        MVLog(@"TurboParser: parsed movie with %lu clean HLS dubs", (unsigned long)audioUrls.count);
+        src.movieAudioMp4Maps = [audioMp4Maps copy];
+        MVLog(@"TurboParser: parsed movie with %lu dubs (HLS + MP4)", (unsigned long)audioNames.count);
         return src;
     }
 
-    // Series: items = seasons -> folder = episodes -> (optional folder = dubs)
     NSMutableArray<MVSeason *> *seasons = [NSMutableArray array];
     for (NSUInteger si = 0; si < items.count; si++) {
         id sObj = items[si];
@@ -182,6 +204,7 @@
 
             NSMutableArray<NSString *> *dubNames = [NSMutableArray array];
             NSMutableArray<NSString *> *dubUrls = [NSMutableArray array];
+            NSMutableArray<NSDictionary<NSNumber *, NSString *> *> *dubMp4s = [NSMutableArray array];
             NSString *subTitle = @"";
             NSInteger durationSec = 0;
 
@@ -191,9 +214,11 @@
                     id dObj = dubs[di];
                     if (![dObj isKindOfClass:[NSDictionary class]]) continue;
                     NSString *hls = [self extractHlsUrlFromFileString:dObj[@"file"]];
-                    if (hls.length == 0) continue;
+                    NSDictionary<NSNumber *, NSString *> *mp4s = [self extractMp4MapFromFileString:dObj[@"file"]];
+                    if (hls.length == 0 && mp4s.count == 0) continue;
                     [dubNames addObject:[self cleanDubTitle:dObj[@"title"] fallbackIndex:dubNames.count]];
-                    [dubUrls addObject:hls];
+                    [dubUrls addObject:hls ?: @""];
+                    [dubMp4s addObject:mp4s ?: @{}];
                     if (subTitle.length == 0 && [dObj[@"t1"] isKindOfClass:[NSString class]]) {
                         subTitle = [(NSString *)dObj[@"t1"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
                     }
@@ -203,9 +228,11 @@
                 }
             } else {
                 NSString *hls = [self extractHlsUrlFromFileString:epObj[@"file"]];
-                if (hls.length > 0) {
+                NSDictionary<NSNumber *, NSString *> *mp4s = [self extractMp4MapFromFileString:epObj[@"file"]];
+                if (hls.length > 0 || mp4s.count > 0) {
                     [dubNames addObject:@"Основная"];
-                    [dubUrls addObject:hls];
+                    [dubUrls addObject:hls ?: @""];
+                    [dubMp4s addObject:mp4s ?: @{}];
                     if ([epObj[@"t1"] isKindOfClass:[NSString class]]) {
                         subTitle = [(NSString *)epObj[@"t1"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
                     }
@@ -213,15 +240,16 @@
                 }
             }
 
-            if (dubUrls.count == 0) continue;
+            if (dubNames.count == 0) continue;
 
             MVEpisode *ep = [[MVEpisode alloc] init];
             ep.episode = [NSString stringWithFormat:@"%ld", (long)epNum];
             ep.title = subTitle;
             ep.duration = durationSec;
-            ep.rawHls = dubUrls.firstObject;
+            ep.rawHls = dubUrls.firstObject ?: @"";
             ep.audioNames = [dubNames copy];
             ep.audioHlsUrls = [dubUrls copy];
+            ep.audioMp4Maps = [dubMp4s copy];
             [episodes addObject:ep];
         }
 
@@ -245,7 +273,7 @@
     src.providerName = @"Turbo";
     src.kind = @"series";
     src.seasons = [seasons copy];
-    MVLog(@"TurboParser: parsed series with %lu seasons (clean HLS)", (unsigned long)seasons.count);
+    MVLog(@"TurboParser: parsed series with %lu seasons (HLS + MP4)", (unsigned long)seasons.count);
     return src;
 }
 

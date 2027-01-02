@@ -1,6 +1,7 @@
 #import "MVHomeViewController.h"
 #import "MVModels.h"
 #import "MVStore.h"
+#import "MVDownloadManager.h"
 #import "MVCatalogService.h"
 #import "MVPosterCell.h"
 #import "MVSectionHeaderView.h"
@@ -12,15 +13,17 @@ static NSString *const kMVHomeCellId = @"MVPosterCell";
 static NSString *const kMVHomeHeaderId = @"MVSectionHeaderView";
 
 typedef NS_ENUM(NSInteger, MVHomeSectionKind) {
-    MVHomeSectionContinue = 0,
-    MVHomeSectionFavorites = 1,
-    MVHomeSectionCurated = 2
+    MVHomeSectionDownloads = 0,
+    MVHomeSectionContinue = 1,
+    MVHomeSectionFavorites = 2,
+    MVHomeSectionCurated = 3
 };
 
 @interface MVHomeViewController () <UICollectionViewDataSource, UICollectionViewDelegateFlowLayout, UISearchBarDelegate>
 @property (nonatomic, strong) UISearchBar *searchBar;
 @property (nonatomic, strong) UICollectionView *collectionView;
 @property (nonatomic, strong) NSArray<NSNumber *> *activeSections;
+@property (nonatomic, strong) NSArray<MVDownloadItem *> *downloadItems;
 @property (nonatomic, strong) NSArray<MVProgress *> *continueItems;
 @property (nonatomic, strong) NSArray<MVMovie *> *favoriteItems;
 @property (nonatomic, strong) NSArray<MVMovie *> *curatedItems;
@@ -69,6 +72,14 @@ typedef NS_ENUM(NSInteger, MVHomeSectionKind) {
             forSupplementaryViewOfKind:UICollectionElementKindSectionHeader
                    withReuseIdentifier:kMVHomeHeaderId];
     [self.view addSubview:self.collectionView];
+    [[NSNotificationCenter defaultCenter] addObserver:self
+                                             selector:@selector(reloadSections)
+                                                 name:kMVDownloadsDidChangeNotification
+                                               object:nil];
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
@@ -115,11 +126,13 @@ typedef NS_ENUM(NSInteger, MVHomeSectionKind) {
 }
 
 - (void)reloadSections {
+    self.downloadItems = [[MVDownloadManager shared] completedDownloads];
     self.continueItems = [[MVStore shared] continueWatchingList];
     self.favoriteItems = [[MVStore shared] favoritesList];
     self.curatedItems = [[MVCatalogService shared] curatedMovies];
 
     NSMutableArray<NSNumber *> *secs = [NSMutableArray array];
+    if (self.downloadItems.count > 0) [secs addObject:@(MVHomeSectionDownloads)];
     if (self.continueItems.count > 0) [secs addObject:@(MVHomeSectionContinue)];
     if (self.favoriteItems.count > 0) [secs addObject:@(MVHomeSectionFavorites)];
     if (self.curatedItems.count > 0) [secs addObject:@(MVHomeSectionCurated)];
@@ -154,6 +167,7 @@ typedef NS_ENUM(NSInteger, MVHomeSectionKind) {
     (void)collectionView;
     MVHomeSectionKind kind = (MVHomeSectionKind)[self.activeSections[(NSUInteger)section] integerValue];
     switch (kind) {
+        case MVHomeSectionDownloads: return (NSInteger)self.downloadItems.count;
         case MVHomeSectionContinue: return (NSInteger)self.continueItems.count;
         case MVHomeSectionFavorites: return (NSInteger)self.favoriteItems.count;
         case MVHomeSectionCurated: return (NSInteger)self.curatedItems.count;
@@ -169,6 +183,9 @@ typedef NS_ENUM(NSInteger, MVHomeSectionKind) {
                                                                          forIndexPath:indexPath];
     MVHomeSectionKind secKind = (MVHomeSectionKind)[self.activeSections[(NSUInteger)indexPath.section] integerValue];
     switch (secKind) {
+        case MVHomeSectionDownloads:
+            [hdr configureWithTitle:@"Загрузки (Офлайн)" count:self.downloadItems.count];
+            break;
         case MVHomeSectionContinue:
             [hdr configureWithTitle:@"Продолжить просмотр" count:self.continueItems.count];
             break;
@@ -193,10 +210,24 @@ typedef NS_ENUM(NSInteger, MVHomeSectionKind) {
     return m;
 }
 
+- (MVMovie *)movieForDownload:(MVDownloadItem *)dl {
+    MVMovie *cur = [[MVCatalogService shared] findCuratedByKpId:dl.kpId];
+    MVMovie *meta = cur ?: [[MVStore shared] metaForKpId:dl.kpId];
+    MVMovie *m = meta ? [[MVMovie alloc] initWithDictionary:[meta toDictionary]] : [[MVMovie alloc] init];
+    m.kpId = dl.kpId;
+    if (m.title.length == 0) m.title = dl.title;
+    if (m.posterUrl.length == 0) m.posterUrl = dl.posterUrl;
+    if (dl.season > 0) m.mediaType = @"SERIES";
+    return m;
+}
+
 - (UICollectionViewCell *)collectionView:(UICollectionView *)collectionView cellForItemAtIndexPath:(NSIndexPath *)indexPath {
     MVPosterCell *cell = [collectionView dequeueReusableCellWithReuseIdentifier:kMVHomeCellId forIndexPath:indexPath];
     MVHomeSectionKind kind = (MVHomeSectionKind)[self.activeSections[(NSUInteger)indexPath.section] integerValue];
-    if (kind == MVHomeSectionContinue) {
+    if (kind == MVHomeSectionDownloads) {
+        MVDownloadItem *dl = self.downloadItems[(NSUInteger)indexPath.item];
+        [cell configureWithMovie:[self movieForDownload:dl] progress:nil];
+    } else if (kind == MVHomeSectionContinue) {
         MVProgress *prog = self.continueItems[(NSUInteger)indexPath.item];
         [cell configureWithMovie:[self movieForProgress:prog] progress:prog];
     } else if (kind == MVHomeSectionFavorites) {
@@ -212,7 +243,9 @@ typedef NS_ENUM(NSInteger, MVHomeSectionKind) {
     [self.searchBar resignFirstResponder];
     MVHomeSectionKind kind = (MVHomeSectionKind)[self.activeSections[(NSUInteger)indexPath.section] integerValue];
     MVMovie *movie = nil;
-    if (kind == MVHomeSectionContinue) {
+    if (kind == MVHomeSectionDownloads) {
+        movie = [self movieForDownload:self.downloadItems[(NSUInteger)indexPath.item]];
+    } else if (kind == MVHomeSectionContinue) {
         movie = [self movieForProgress:self.continueItems[(NSUInteger)indexPath.item]];
     } else if (kind == MVHomeSectionFavorites) {
         movie = self.favoriteItems[(NSUInteger)indexPath.item];

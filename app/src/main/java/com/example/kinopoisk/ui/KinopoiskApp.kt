@@ -119,6 +119,7 @@ import com.example.kinopoisk.ui.screens.AppUpdateBottomSheet
 import com.example.kinopoisk.ui.screens.AppUpdatePromptDialog
 import com.example.kinopoisk.ui.screens.BookmarksScreen
 import com.example.kinopoisk.ui.screens.CatalogScreen
+import com.example.kinopoisk.ui.screens.DownloadsScreen
 import com.example.kinopoisk.ui.screens.HandoffBottomSheet
 import com.example.kinopoisk.ui.screens.MovieDetailScreen
 import com.example.kinopoisk.ui.screens.PlayerScreen
@@ -152,6 +153,9 @@ data object WatchedDestination : NavKey
 
 @Serializable
 data object BookmarksDestination : NavKey
+
+@Serializable
+data object DownloadsDestination : NavKey
 
 @Serializable
 data class MovieDetailDestination(val kpId: String) : NavKey
@@ -501,6 +505,20 @@ fun KinopoiskApp(
                                     )
                                 }
 
+                                DownloadsDestination -> NavEntry(key) {
+                                    DownloadsScreen(
+                                        downloads = uiState.offlineDownloads,
+                                        showMenuButton = !isExpandedScreen,
+                                        onOpenDrawer = ::openDrawer,
+                                        onPlayOffline = { item ->
+                                            viewModel.playOfflineDownload(item)
+                                            backStack.add(PlayerDestination(item.kpId))
+                                        },
+                                        onCancelDownload = viewModel::cancelMovieDownload,
+                                        onDeleteDownload = viewModel::deleteMovieDownload
+                                    )
+                                }
+
                                 is MovieDetailDestination -> NavEntry(key) {
                                     val movie = viewModel.resolveMovieById(key.kpId)
                                     val related = viewModel.getRelatedMovies(movie)
@@ -568,6 +586,14 @@ fun KinopoiskApp(
                                         },
                                         onDeleteMovieCollection = viewModel::deleteCollection,
                                         onSendToPc = { viewModel.sendMovieToPc(movie) },
+                                        downloadItem = uiState.offlineDownloads.firstOrNull { it.kpId == movie.kpId },
+                                        onStartDownload = { quality -> viewModel.startMovieDownload(movie, quality) },
+                                        onCancelDownload = viewModel::cancelMovieDownload,
+                                        onDeleteDownload = viewModel::deleteMovieDownload,
+                                        onPlayOffline = { item ->
+                                            viewModel.playOfflineDownload(item)
+                                            backStack.add(PlayerDestination(item.kpId))
+                                        },
                                         onSelectRelatedMovie = ::openMovieDetail,
                                         onSearchCastInCatalog = { actorName ->
                                             navigateToTopLevel(CatalogDestination)
@@ -608,6 +634,7 @@ fun KinopoiskApp(
                                         isIncognitoMode = uiState.isIncognitoMode,
                                         activeMirror = uiState.activePlayerMirror,
                                         mirrorHealthMap = uiState.mirrorHealthMap,
+                                        offlineFilePath = uiState.activeOfflineFilePath,
                                         playerSettings = uiState.playerSettings,
                                         savedProgress = savedProgress,
                                         showResumePrompt = showResumePrompt,
@@ -620,7 +647,8 @@ fun KinopoiskApp(
                                         onToggleWatched = viewModel::toggleMovieWatched,
                                         onToggleWishlist = viewModel::toggleMovieInWishlist,
                                         onToggleFullscreen = viewModel::setPlayerFullscreen,
-                                        onSelectMirror = viewModel::selectPlayerMirror,
+                                        onSelectMirror = { mirror -> viewModel.selectPlayerMirror(mirror, switchToManual = true) },
+                                        onSelectSourceMode = viewModel::setSourceSelectionMode,
                                         onSwitchToNextMirror = viewModel::switchToNextHealthyMirror,
                                         onReportMirrorSuccess = viewModel::reportMirrorSuccess,
                                         onReportMirrorFailure = viewModel::reportMirrorFailure,
@@ -679,6 +707,7 @@ fun KinopoiskApp(
                         CinemaSideDrawerContent(
                             uiState = uiState,
                             isFavoritesSelected = activeDestination == BookmarksDestination,
+                            isDownloadsSelected = activeDestination == DownloadsDestination,
                             showCloseButton = true,
                             onClose = ::closeDrawer,
                             onOpenAccountSheet = { viewModel.setAccountSheetOpen(true) },
@@ -687,6 +716,7 @@ fun KinopoiskApp(
                             onOpenAppSettings = { viewModel.setAppSettingsSheetOpen(true) },
                             onOpenAiAdvisor = { viewModel.setAiAdvisorOpen(true) },
                             onOpenFavorites = { navigateToTopLevel(BookmarksDestination) },
+                            onOpenDownloads = { navigateToTopLevel(DownloadsDestination) },
                             onOpenWishlistImport = {
                                 navigateToTopLevel(WishlistDestination)
                                 viewModel.setImportWishlistSheetOpen(true)
@@ -1048,6 +1078,7 @@ private fun ExpandableTabletSidebar(
             CinemaSideDrawerContent(
                 uiState = uiState,
                 isFavoritesSelected = activeDestination == BookmarksDestination,
+                isDownloadsSelected = activeDestination == DownloadsDestination,
                 showCloseButton = true,
                 onClose = onToggleExpanded,
                 onOpenAccountSheet = onOpenAccountSheet,
@@ -1056,6 +1087,7 @@ private fun ExpandableTabletSidebar(
                 onOpenAppSettings = onOpenAppSettings,
                 onOpenAiAdvisor = onOpenAiAdvisor,
                 onOpenFavorites = onOpenFavorites,
+                onOpenDownloads = { onOpenFavorites() },
                 onOpenWishlistImport = onOpenWishlistImport,
                 onPlayRandomMovie = onPlayRandomMovie,
                 modifier = Modifier.width(targetWidth)

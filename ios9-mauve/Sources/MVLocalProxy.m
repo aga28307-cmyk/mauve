@@ -198,6 +198,15 @@ static const NSUInteger kMVLookaheadMaxBytes = 12U * 1024U * 1024U;
     return [NSURL URLWithString:urlStr];
 }
 
+- (NSURL *)playURLForRawMp4:(NSString *)rawMp4 {
+    if (!self.running || self.port == 0 || rawMp4.length == 0) return nil;
+    NSString *token = [MVHLSRewriter b64urlEncode:rawMp4];
+    NSString *urlStr = [NSString stringWithFormat:@"http://127.0.0.1:%lu/mp4/%@.mp4",
+                        (unsigned long)self.port,
+                        token];
+    return [NSURL URLWithString:urlStr];
+}
+
 - (BOOL)isAllowedUpstreamURL:(NSString *)urlStr {
     if (urlStr.length == 0) return NO;
     NSURL *u = [NSURL URLWithString:urlStr];
@@ -231,7 +240,7 @@ static const NSUInteger kMVLookaheadMaxBytes = 12U * 1024U * 1024U;
         if (!([requestMethod isEqualToString:@"GET"] || [requestMethod isEqualToString:@"HEAD"])) {
             return nil;
         }
-        if (![urlPath hasPrefix:@"/hls/"]) {
+        if (![urlPath hasPrefix:@"/hls/"] && ![urlPath hasPrefix:@"/mp4/"]) {
             return nil;
         }
         return [[GCDWebServerRequest alloc] initWithMethod:requestMethod
@@ -282,6 +291,81 @@ static const NSUInteger kMVLookaheadMaxBytes = 12U * 1024U * 1024U;
 
 - (void)handleProxyRequest:(GCDWebServerRequest *)request completion:(GCDWebServerCompletionBlock)completion {
     NSString *path = request.path ?: @"";
+
+    // 0. Direct MP4 Range-206 streaming proxy: /mp4/<b64>.mp4 (bounded 2 MB chunks for 512 MB iPad RAM safety)
+    if ([path hasPrefix:@"/mp4/"] && [path hasSuffix:@".mp4"]) {
+        NSString *token = [path substringWithRange:NSMakeRange(5, path.length - 5 - 4)];
+        NSString *upstreamStr = [MVHLSRewriter b64urlDecode:token];
+        if (![self isAllowedUpstreamURL:upstreamStr]) {
+            completion([GCDWebServerResponse responseWithStatusCode:400]);
+            return;
+        }
+
+        long long reqStart = 0;
+        long long reqEnd = -1;
+        NSString *rangeHdr = request.headers[@"Range"] ?: request.headers[@"range"];
+        if (rangeHdr.length > 0) {
+            NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:@"bytes=(\\d+)-(\\d*)" options:NSRegularExpressionCaseInsensitive error:nil];
+            NSTextCheckingResult *m = [re firstMatchInString:rangeHdr options:0 range:NSMakeRange(0, rangeHdr.length)];
+            if (m && m.numberOfRanges >= 3) {
+                reqStart = [[rangeHdr substringWithRange:[m rangeAtIndex:1]] longLongValue];
+                NSString *endStr = [rangeHdr substringWithRange:[m rangeAtIndex:2]];
+                if (endStr.length > 0) reqEnd = [endStr longLongValue];
+            }
+        }
+
+        const long long kMaxChunk = 2LL * 1024LL * 1024LL; // 2 MB chunk
+        long long clampedEnd = (reqEnd >= reqStart) ? MIN(reqEnd, reqStart + kMaxChunk - 1) : (reqStart + kMaxChunk - 1);
+        if ([request.method isEqualToString:@"HEAD"]) {
+            clampedEnd = reqStart + 1;
+        }
+
+        NSMutableDictionary<NSString *, NSString *> *hdrs = [[self upstreamHeadersForURL:upstreamStr] mutableCopy];
+        hdrs[@"Range"] = [NSString stringWithFormat:@"bytes=%lld-%lld", reqStart, clampedEnd];
+
+        [[MVNetwork shared] GET:upstreamStr headers:hdrs timeout:25.0 completion:^(NSData *data, NSHTTPURLResponse *resp, NSError *error) {
+            if (error || !resp || resp.statusCode >= 400 || (data.length == 0 && ![request.method isEqualToString:@"HEAD"])) {
+                MVLog(@"Proxy MP4 502 status=%ld err=%@", (long)(resp ? resp.statusCode : 0), error.localizedDescription ?: @"-");
+                completion([GCDWebServerResponse responseWithStatusCode:502]);
+                return;
+            }
+            NSString *ct = @"video/mp4";
+            NSString *contentRange = nil;
+            for (NSString *k in resp.allHeaderFields) {
+                if ([k caseInsensitiveCompare:@"Content-Type"] == NSOrderedSame) {
+                    NSString *v = [resp.allHeaderFields[k] description];
+                    if (v.length > 0) ct = v;
+                } else if ([k caseInsensitiveCompare:@"Content-Range"] == NSOrderedSame) {
+                    contentRange = [resp.allHeaderFields[k] description];
+                }
+            }
+
+            if ([request.method isEqualToString:@"HEAD"]) {
+                GCDWebServerResponse *headResp = [GCDWebServerResponse responseWithStatusCode:200];
+                headResp.contentType = ct;
+                [headResp setValue:@"bytes" forAdditionalHeader:@"Accept-Ranges"];
+                if (contentRange.length > 0) {
+                    NSRange slash = [contentRange rangeOfString:@"/"];
+                    if (slash.location != NSNotFound) {
+                        long long total = [[contentRange substringFromIndex:slash.location + 1] longLongValue];
+                        if (total > 0) headResp.contentLength = (NSUInteger)total;
+                    }
+                }
+                completion(headResp);
+                return;
+            }
+
+            GCDWebServerDataResponse *outResp = [GCDWebServerDataResponse responseWithData:data contentType:ct];
+            outResp.statusCode = (resp.statusCode == 206 && contentRange.length > 0) ? 206 : 200;
+            if (contentRange.length > 0 && outResp.statusCode == 206) {
+                [outResp setValue:contentRange forAdditionalHeader:@"Content-Range"];
+            }
+            [outResp setValue:@"bytes" forAdditionalHeader:@"Accept-Ranges"];
+            outResp.cacheControlMaxAge = 0;
+            completion(outResp);
+        }];
+        return;
+    }
 
     // 1. Master playlist: /hls/master/<b64>.m3u8
     if ([path hasPrefix:@"/hls/master/"] && [path hasSuffix:@".m3u8"]) {

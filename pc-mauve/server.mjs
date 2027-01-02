@@ -4,6 +4,7 @@ import os from "node:os";
 import crypto from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { Readable } from "node:stream";
 import { spawn, execFileSync } from "node:child_process";
 import {
   authRegister,
@@ -111,6 +112,272 @@ function setCached(cache, key, value) {
 
 const CHROME_UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+const IPAD_SAFARI_UA =
+  "Mozilla/5.0 (iPad; CPU OS 9_3_5 like Mac OS X) AppleWebKit/601.1.46 (KHTML, like Gecko) Version/9.0 Mobile/13G36 Safari/601.1";
+
+// ========================
+// Offline Movie Downloads (MP4 streaming to disk + HTTP 206 local playback)
+// ========================
+const DOWNLOADS_DIR = path.join(
+  process.env.APPDATA ? path.join(process.env.APPDATA, "Mauve") : path.join(os.homedir(), ".mauve"),
+  "downloads"
+);
+const DOWNLOADS_INDEX_FILE = path.join(DOWNLOADS_DIR, "downloads_index.json");
+const activeDownloadControllers = new Map(); // id -> AbortController
+
+function ensureDownloadsDir() {
+  try { fs.mkdirSync(DOWNLOADS_DIR, { recursive: true }); } catch { /* ignore */ }
+}
+
+function loadDownloadsIndex() {
+  ensureDownloadsDir();
+  try {
+    const raw = fs.readFileSync(DOWNLOADS_INDEX_FILE, "utf8");
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((it) => {
+      if (!it || !it.id) return false;
+      if (it.status === "completed") {
+        const fp = path.join(DOWNLOADS_DIR, it.fileName || "");
+        if (!fs.existsSync(fp)) return false;
+      }
+      return true;
+    });
+  } catch {
+    return [];
+  }
+}
+
+let downloadsList = loadDownloadsIndex().map((it) =>
+  it.status === "downloading" ? { ...it, status: "failed", error: "Загрузка прервана" } : it
+);
+
+function saveDownloadsIndex() {
+  ensureDownloadsDir();
+  try {
+    fs.writeFileSync(DOWNLOADS_INDEX_FILE, JSON.stringify(downloadsList, null, 2), "utf8");
+  } catch { /* ignore */ }
+}
+
+function decodeTurboPayloadFromHtml(html) {
+  const m = String(html || "").match(/new\s+Player\s*\(\s*["']([^"']+)["']/);
+  if (!m) return null;
+  const raw = m[1];
+  const eyj = raw.indexOf("eyJ");
+  if (eyj < 0) return null;
+  const clean = raw
+    .slice(eyj)
+    .replace(/\/\/[A-Za-z0-9+/]{4,24}=+/g, "")
+    .replace(/\s+/g, "");
+  try {
+    return JSON.parse(Buffer.from(clean, "base64").toString("utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function extractMp4MapFromFileStr(fileStr) {
+  const out = {};
+  const s = String(fileStr || "").replace(/\\\//g, "/");
+  for (const m of s.matchAll(/\[(\d{3,4})p\]((?:https?:)?\/\/[^\s,"'<>\]]+\.mp4[^\s,"'<>\]]*)/gi)) {
+    const q = Number(m[1]);
+    const u = m[2].startsWith("//") ? `https:${m[2]}` : m[2];
+    if (q > 0 && isSafePublicHttpOrigin(u)) out[q] = u;
+  }
+  return out;
+}
+
+function pickBestMp4Quality(mp4Map, targetQuality = 720) {
+  const keys = Object.keys(mp4Map || {}).map(Number).filter((n) => n > 0).sort((a, b) => a - b);
+  if (!keys.length) return { quality: 0, url: "" };
+  if (mp4Map[targetQuality]) return { quality: targetQuality, url: mp4Map[targetQuality] };
+  let chosen = keys[0];
+  for (const k of keys) {
+    if (k <= targetQuality) chosen = k;
+  }
+  return { quality: chosen, url: mp4Map[chosen] };
+}
+
+async function resolveTurboDirectInfo(turboUrl, referer, preferredQuality = 720) {
+  if (!turboUrl || !isSafePublicHttpOrigin(turboUrl)) return null;
+  try {
+    const r = await fetch(turboUrl, {
+      headers: {
+        "User-Agent": IPAD_SAFARI_UA,
+        Accept: "text/html,*/*",
+        ...(referer ? { Referer: referer } : {})
+      },
+      signal: AbortSignal.timeout(7500)
+    });
+    if (!r.ok) return null;
+    const html = await r.text();
+    const cfg = decodeTurboPayloadFromHtml(html);
+    if (!cfg || !cfg.file) return null;
+
+    let dubs = [];
+    if (typeof cfg.file === "string") {
+      const mp4s = extractMp4MapFromFileStr(cfg.file);
+      if (Object.keys(mp4s).length) dubs.push({ title: "Основная", mp4s });
+    } else if (Array.isArray(cfg.file)) {
+      const first = cfg.file[0];
+      if (first && Array.isArray(first.folder)) {
+        // Series: pick Season 1 Episode 1 dubs
+        const ep0 = first.folder[0];
+        const epDubs = Array.isArray(ep0?.folder) ? ep0.folder : (ep0 ? [ep0] : []);
+        for (const d of epDubs) {
+          const mp4s = extractMp4MapFromFileStr(d?.file);
+          if (Object.keys(mp4s).length) dubs.push({ title: String(d?.title || "Основная"), mp4s });
+        }
+      } else {
+        for (const d of cfg.file) {
+          const mp4s = extractMp4MapFromFileStr(d?.file);
+          if (Object.keys(mp4s).length) dubs.push({ title: String(d?.title || "Основная"), mp4s });
+        }
+      }
+    }
+    if (!dubs.length) return null;
+    const primary = dubs[0];
+    const picked = pickBestMp4Quality(primary.mp4s, preferredQuality);
+    if (!picked.url) return null;
+    return {
+      audioName: primary.title,
+      quality: picked.quality,
+      mp4Url: picked.url,
+      mp4Qualities: primary.mp4s,
+      dubs
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function startOfflineDownloadJob({ kpId, title, posterUrl, quality = 720, mp4Url = "", audioName = "" }) {
+  const cleanId = String(kpId || "").trim();
+  if (!/^\d+$/.test(cleanId)) throw new Error("Некорректный ID фильма");
+
+  const id = `${cleanId}_q${quality}`;
+  const existingCtrl = activeDownloadControllers.get(id);
+  if (existingCtrl) {
+    try { existingCtrl.abort(); } catch { /* ignore */ }
+    activeDownloadControllers.delete(id);
+  }
+
+  let resolvedUrl = mp4Url;
+  let resolvedQuality = Number(quality) || 720;
+  let resolvedAudio = audioName || "";
+
+  if (!resolvedUrl || !isSafePublicHttpOrigin(resolvedUrl)) {
+    const origins = await getLiveMirrorOrigins();
+    const { rawData, usedOrigin } = await raceMirrorStreams(origins, cleanId);
+    const turbo = rawData.find((x) => /turbo/i.test(String(x?.type || "")) && x.iframeUrl);
+    if (!turbo) throw new Error("Прямой MP4 поток для скачивания не найден для этого фильма");
+    const tu = turbo.iframeUrl.trim().startsWith("//") ? `https:${turbo.iframeUrl.trim()}` : turbo.iframeUrl.trim();
+    const info = await resolveTurboDirectInfo(tu, `${usedOrigin}/`, resolvedQuality);
+    if (!info?.mp4Url) throw new Error("Не удалось получить MP4 ссылку для скачивания");
+    resolvedUrl = info.mp4Url;
+    resolvedQuality = info.quality || resolvedQuality;
+    resolvedAudio = info.audioName || resolvedAudio;
+  }
+
+  ensureDownloadsDir();
+  const fileName = `${id}.mp4`;
+  const destPath = path.join(DOWNLOADS_DIR, fileName);
+  const partPath = `${destPath}.part`;
+
+  const entry = {
+    id,
+    kpId: cleanId,
+    title: String(title || `Фильм #${cleanId}`),
+    posterUrl: String(posterUrl || normalizePosterUrl("", cleanId)),
+    quality: resolvedQuality,
+    audioName: resolvedAudio,
+    fileName,
+    status: "downloading",
+    progress: 0,
+    downloadedBytes: 0,
+    totalBytes: 0,
+    createdAt: Date.now(),
+    error: ""
+  };
+  downloadsList = [entry, ...downloadsList.filter((d) => d.id !== id)];
+  saveDownloadsIndex();
+
+  const controller = new AbortController();
+  activeDownloadControllers.set(id, controller);
+
+  (async () => {
+    let ws = null;
+    try {
+      const resp = await fetch(resolvedUrl, {
+        headers: {
+          "User-Agent": IPAD_SAFARI_UA,
+          Referer: "https://obrut.show/"
+        },
+        signal: controller.signal
+      });
+      if (!resp.ok || !resp.body) {
+        throw new Error(`HTTP ${resp.status}`);
+      }
+      const total = Number(resp.headers.get("content-length")) || 0;
+      entry.totalBytes = total;
+      ws = fs.createWriteStream(partPath);
+      const reader = resp.body.getReader();
+      let written = 0;
+      let lastSave = 0;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value && value.byteLength > 0) {
+          if (!ws.write(Buffer.from(value))) {
+            await new Promise((r) => ws.once("drain", r));
+          }
+          written += value.byteLength;
+          entry.downloadedBytes = written;
+          if (total > 0) {
+            entry.progress = Math.min(0.999, written / total);
+          }
+          const now = Date.now();
+          if (now - lastSave > 1500) {
+            lastSave = now;
+            saveDownloadsIndex();
+          }
+        }
+      }
+      await new Promise((resolve, reject) => {
+        ws.on("finish", resolve);
+        ws.on("error", reject);
+        ws.end();
+      });
+      ws = null;
+      if (written < 100_000) {
+        throw new Error("Скачанный файл слишком мал");
+      }
+      try { if (fs.existsSync(destPath)) fs.unlinkSync(destPath); } catch { /* ignore */ }
+      fs.renameSync(partPath, destPath);
+      entry.status = "completed";
+      entry.progress = 1;
+      entry.downloadedBytes = written;
+      entry.totalBytes = written;
+      entry.error = "";
+      saveDownloadsIndex();
+    } catch (err) {
+      try { ws?.destroy(); } catch { /* ignore */ }
+      try { if (fs.existsSync(partPath)) fs.unlinkSync(partPath); } catch { /* ignore */ }
+      if (controller.signal.aborted) {
+        downloadsList = downloadsList.filter((d) => d.id !== id);
+      } else {
+        entry.status = "failed";
+        entry.error = String(err?.message || "Ошибка загрузки");
+      }
+      saveDownloadsIndex();
+    } finally {
+      activeDownloadControllers.delete(id);
+    }
+  })();
+
+  return entry;
+}
 
 const MIME_TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -614,10 +881,11 @@ function balancerBonusScore(type) {
 async function probeStreamHealth(url, referer, type = "") {
   const started = Date.now();
   try {
+    const ua = String(type || "").toUpperCase().startsWith("TURBO") ? IPAD_SAFARI_UA : CHROME_UA;
     const r = await fetch(url, {
       method: "GET",
       headers: {
-        "User-Agent": CHROME_UA,
+        "User-Agent": ua,
         Accept: "text/html,*/*",
         ...(referer ? { Referer: referer } : {})
       },
@@ -633,15 +901,17 @@ async function probeStreamHealth(url, referer, type = "") {
 }
 
 const STREAM_TYPE_PRIORITY = {
+  TURBO_MP4: 115,
   COLLAPS: 100,
   KODIK: 90,
   ALLOHA: 70,
   VIDEOCDN: 65,
   HDVB: 60,
-  TURBO: 50
+  TURBO: 55
 };
 
 const STREAM_TYPE_LABELS = {
+  TURBO_MP4: "Turbo MP4 (Без рекламы)",
   COLLAPS: "Collaps",
   KODIK: "Kodik",
   ALLOHA: "Alloha",
@@ -969,6 +1239,40 @@ async function handleGetStreams(kpId, forceRefresh = false) {
         };
       })
     );
+
+    // Also resolve direct ad-free Turbo MP4 stream (plays natively in HTML5 <video>, zero WebView2 iframe crashes!)
+    const turboItem = rawData.find((x) => /turbo/i.test(String(x?.type || "")) && x.iframeUrl);
+    if (turboItem) {
+      const tu = turboItem.iframeUrl.trim().startsWith("//") ? `https:${turboItem.iframeUrl.trim()}` : turboItem.iframeUrl.trim();
+      const t0 = Date.now();
+      const info = await resolveTurboDirectInfo(tu, `${usedOrigin}/`, 720);
+      if (info?.mp4Url) {
+        let mp4Healthy = false;
+        try {
+          const pr = await fetch(info.mp4Url, {
+            headers: { "User-Agent": IPAD_SAFARI_UA, Referer: "https://obrut.show/", Range: "bytes=0-1023" },
+            signal: AbortSignal.timeout(3000)
+          });
+          mp4Healthy = pr.status === 206 || pr.status === 200;
+        } catch { mp4Healthy = false; }
+        const latencyMs = Math.max(15, Date.now() - t0);
+        const score = (mp4Healthy ? 1000 : 0) + STREAM_TYPE_PRIORITY.TURBO_MP4 - Math.min(80, Math.round(latencyMs / 35));
+        probed.push({
+          id: "TURBO_MP4_0",
+          type: "TURBO_MP4",
+          mode: "video",
+          label: `Turbo MP4 · ${info.quality}p (${info.audioName})`,
+          quality: `${info.quality}p`,
+          translation: info.audioName,
+          directUrl: info.mp4Url,
+          embedUrl: `/api/proxy-mp4?url=${encodeURIComponent(info.mp4Url)}`,
+          mp4Qualities: info.mp4Qualities,
+          healthy: mp4Healthy,
+          latencyMs,
+          score
+        });
+      }
+    }
 
     probed.sort((a, b) => b.score - a.score);
     const result = {
@@ -1550,6 +1854,123 @@ const server = http.createServer(async (req, res) => {
       const child = spawn(chosen.bin, args, { detached: true, stdio: "ignore", windowsHide: false });
       child.unref();
       return sendJson(res, 200, { launched: true, player: chosen.name });
+    }
+
+    if (pathname === "/api/proxy-mp4" && req.method === "GET") {
+      const targetUrl = reqUrl.searchParams.get("url") || "";
+      if (!isSafePublicHttpOrigin(targetUrl)) {
+        res.writeHead(400);
+        return res.end("Invalid MP4 URL");
+      }
+      const headers = {
+        "User-Agent": IPAD_SAFARI_UA,
+        Referer: "https://obrut.show/",
+        ...(req.headers.range ? { Range: req.headers.range } : {})
+      };
+      const upstream = await fetch(targetUrl, { headers, signal: AbortSignal.timeout(25000) });
+      if (!upstream.ok || !upstream.body) {
+        res.writeHead(upstream.status || 502);
+        return res.end("Upstream MP4 error");
+      }
+      const outHeaders = {
+        "Content-Type": upstream.headers.get("content-type") || "video/mp4",
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "no-store"
+      };
+      const cl = upstream.headers.get("content-length");
+      const cr = upstream.headers.get("content-range");
+      if (cl) outHeaders["Content-Length"] = cl;
+      if (cr) outHeaders["Content-Range"] = cr;
+      res.writeHead(upstream.status, outHeaders);
+      const nodeStream = Readable.fromWeb(upstream.body);
+      req.on("close", () => { try { nodeStream.destroy(); } catch { /* ignore */ } });
+      nodeStream.on("error", () => { try { res.end(); } catch { /* ignore */ } });
+      nodeStream.pipe(res);
+      return;
+    }
+
+    if (pathname === "/api/downloads" && req.method === "GET") {
+      return sendJson(res, 200, { downloads: downloadsList });
+    }
+
+    if (pathname === "/api/downloads/start" && req.method === "POST") {
+      const body = JSON.parse((await readBody(req)).toString("utf-8") || "{}");
+      try {
+        const entry = await startOfflineDownloadJob(body);
+        return sendJson(res, 200, { download: entry });
+      } catch (err) {
+        return sendJson(res, 400, { error: String(err?.message || "Не удалось начать загрузку") });
+      }
+    }
+
+    if (pathname === "/api/downloads/cancel" && req.method === "POST") {
+      const body = JSON.parse((await readBody(req)).toString("utf-8") || "{}");
+      const id = String(body.id || "").trim();
+      const ctrl = activeDownloadControllers.get(id);
+      if (ctrl) {
+        try { ctrl.abort(); } catch { /* ignore */ }
+        activeDownloadControllers.delete(id);
+      }
+      downloadsList = downloadsList.filter((d) => d.id !== id);
+      saveDownloadsIndex();
+      return sendJson(res, 200, { ok: true, downloads: downloadsList });
+    }
+
+    if (pathname.startsWith("/api/downloads/file/") && req.method === "GET") {
+      const id = decodeURIComponent(pathname.slice("/api/downloads/file/".length)).replace(/[^a-zA-Z0-9_-]/g, "");
+      const item = downloadsList.find((d) => d.id === id && d.status === "completed");
+      if (!item) {
+        res.writeHead(404);
+        return res.end("Offline file not found");
+      }
+      const filePath = path.join(DOWNLOADS_DIR, path.basename(item.fileName || ""));
+      if (!fs.existsSync(filePath)) {
+        res.writeHead(404);
+        return res.end("File missing on disk");
+      }
+      const stat = fs.statSync(filePath);
+      const total = stat.size;
+      const range = req.headers.range;
+      if (range) {
+        const m = String(range).match(/bytes=(\d+)-(\d*)/i);
+        const start = m ? Math.min(total - 1, Number(m[1]) || 0) : 0;
+        const end = m && m[2] ? Math.min(total - 1, Number(m[2])) : Math.min(total - 1, start + 4 * 1024 * 1024 - 1);
+        res.writeHead(206, {
+          "Content-Type": "video/mp4",
+          "Content-Range": `bytes ${start}-${end}/${total}`,
+          "Accept-Ranges": "bytes",
+          "Content-Length": end - start + 1,
+          "Cache-Control": "no-store"
+        });
+        fs.createReadStream(filePath, { start, end }).pipe(res);
+      } else {
+        res.writeHead(200, {
+          "Content-Type": "video/mp4",
+          "Accept-Ranges": "bytes",
+          "Content-Length": total,
+          "Cache-Control": "no-store"
+        });
+        fs.createReadStream(filePath).pipe(res);
+      }
+      return;
+    }
+
+    if (pathname.startsWith("/api/downloads/") && req.method === "DELETE") {
+      const id = decodeURIComponent(pathname.slice("/api/downloads/".length)).replace(/[^a-zA-Z0-9_-]/g, "");
+      const ctrl = activeDownloadControllers.get(id);
+      if (ctrl) {
+        try { ctrl.abort(); } catch { /* ignore */ }
+        activeDownloadControllers.delete(id);
+      }
+      const item = downloadsList.find((d) => d.id === id);
+      if (item?.fileName) {
+        const fp = path.join(DOWNLOADS_DIR, path.basename(item.fileName));
+        try { if (fs.existsSync(fp)) fs.unlinkSync(fp); } catch { /* ignore */ }
+        try { if (fs.existsSync(`${fp}.part`)) fs.unlinkSync(`${fp}.part`); } catch { /* ignore */ }
+      }
+      downloadsList = downloadsList.filter((d) => d.id !== id);
+      saveDownloadsIndex();
+      return sendJson(res, 200, { ok: true, downloads: downloadsList });
     }
 
     if (pathname === "/api/movie-details" && req.method === "GET") {

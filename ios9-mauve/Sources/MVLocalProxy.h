@@ -12,5 +12,6 @@
 - (void)registerAudioNames:(NSArray<NSString *> *)names forRawHls:(NSString *)rawHls;
 - (NSArray<NSString *> *)audioNamesForRawHls:(NSString *)rawHls;
 - (NSURL *)playURLForRawHls:(NSString *)rawHls audio:(NSInteger)audioIndex maxHeight:(NSInteger)maxHeight;
+- (NSURL *)playURLForRawMp4:(NSString *)rawMp4;
 
 @end

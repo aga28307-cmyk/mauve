@@ -452,15 +452,118 @@
     });
   }
 
-  // Live resolved player streams & movie detail cast cache
+  // Live resolved player streams, offline downloads & movie detail cast cache
   let playerStreams = [];
   let activeStreamId = null;
   let playerStreamsLoading = false;
   let playerStreamError = "";
   let currentStreamsKpId = null;
+  let offlineDownloads = [];
+  let offlineDownloadsTimer = null;
+  let activeOfflinePlaybackItem = null;
   const movieDetailsCache = {};
   let movieDetailsLoadingKpId = null;
   let shareCopiedKpId = null;
+
+  function formatBytesRu(bytes) {
+    const b = Number(bytes) || 0;
+    if (b <= 0) return "0 МБ";
+    const mb = b / (1024 * 1024);
+    if (mb >= 1024) return `${(mb / 1024).toFixed(2)} ГБ`;
+    return `${Math.max(1, Math.round(mb))} МБ`;
+  }
+
+  function findDownloadForKpId(kpId) {
+    const list = offlineDownloads.filter((d) => String(d.kpId) === String(kpId));
+    return list.find((d) => d.status === "downloading")
+      || list.find((d) => d.status === "completed")
+      || list[0]
+      || null;
+  }
+
+  async function fetchPcDownloads(silent = false) {
+    try {
+      const r = await fetch("/api/downloads");
+      if (!r.ok) return;
+      const data = await r.json();
+      offlineDownloads = Array.isArray(data.downloads) ? data.downloads : [];
+      const badge = document.getElementById("badgeDownloads");
+      if (badge) {
+        const doneCnt = offlineDownloads.filter((d) => d.status === "completed").length;
+        const activeCnt = offlineDownloads.filter((d) => d.status === "downloading").length;
+        badge.textContent = activeCnt > 0 ? `${doneCnt}+${activeCnt}` : String(doneCnt);
+      }
+      const hasActive = offlineDownloads.some((d) => d.status === "downloading");
+      if (hasActive && !offlineDownloadsTimer) {
+        offlineDownloadsTimer = setInterval(() => fetchPcDownloads(false), 1500);
+      } else if (!hasActive && offlineDownloadsTimer) {
+        clearInterval(offlineDownloadsTimer);
+        offlineDownloadsTimer = null;
+      }
+      if (!silent && (state.activeTab === "downloads" || state.activeTab === "detail")) {
+        render();
+      }
+    } catch { /* ignore */ }
+  }
+
+  async function startPcDownload(movie, quality = 720) {
+    if (!movie?.kpId) return;
+    try {
+      const r = await fetch("/api/downloads/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          kpId: movie.kpId,
+          title: movie.title,
+          posterUrl: movie.posterUrl,
+          quality
+        })
+      });
+      const data = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        alert(data.error || "Не удалось начать загрузку фильма");
+        return;
+      }
+      await fetchPcDownloads(false);
+    } catch {
+      alert("Не удалось связаться с сервером загрузок Mauve");
+    }
+  }
+
+  async function cancelPcDownload(id) {
+    try {
+      await fetch("/api/downloads/cancel", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id })
+      });
+      await fetchPcDownloads(false);
+    } catch { /* ignore */ }
+  }
+
+  async function deletePcDownload(id) {
+    try {
+      await fetch(`/api/downloads/${encodeURIComponent(id)}`, { method: "DELETE" });
+      if (activeOfflinePlaybackItem?.id === id) activeOfflinePlaybackItem = null;
+      await fetchPcDownloads(false);
+    } catch { /* ignore */ }
+  }
+
+  function playOfflineDownloadPc(item) {
+    if (!item || item.status !== "completed") return;
+    activeOfflinePlaybackItem = item;
+    const movie = CURATED.find((m) => String(m.kpId) === String(item.kpId)) || {
+      kpId: item.kpId,
+      title: item.title,
+      posterUrl: item.posterUrl,
+      mediaType: "FILM",
+      genres: ["Офлайн"]
+    };
+    state.activePlayerMovie = movie;
+    state.miniPlayerVisible = false;
+    state.activeTab = "player";
+    render(true);
+  }
 
   function activeOwnerKey() {
     return authSession?.uid || "guest";
@@ -1540,6 +1643,12 @@
 
   function pickPreferredStream(streams) {
     if (!streams.length) return null;
+    const sourceMode = state.sourceMode || "auto";
+    if (sourceMode === "manual" && state.manualSourceType) {
+      const manualMatch = streams.find((s) => s.type === state.manualSourceType);
+      if (manualMatch) return manualMatch;
+    }
+
     const presetObj = AUDIO_PRESETS.find((p) => p.id === (state.defaultAudioPreset || "AUTO"));
     const customKw = String(state.defaultCustomVoiceover || "").trim().toLowerCase();
     const audioKeywords = [
@@ -1549,13 +1658,16 @@
     const qualityObj = QUALITIES.find((q) => q.id === (state.defaultQuality || "AUTO"));
     const qualityHints = qualityObj?.hints || [];
 
-    if (!audioKeywords.length && !qualityHints.length) return streams[0];
+    // Always prefer verified healthy streams in Auto mode!
+    const healthyPool = streams.filter((s) => s.healthy);
+    const pool = healthyPool.length ? healthyPool : streams;
+    if (!audioKeywords.length && !qualityHints.length) return pool[0];
 
-    let best = streams[0];
+    let best = pool[0];
     let bestScore = -1;
-    streams.forEach((s, idx) => {
+    pool.forEach((s, idx) => {
       const text = `${s.translation || ""} ${s.label || ""} ${s.quality || ""}`.toLowerCase();
-      let score = (s.healthy ? 100 : 0) - idx * 2;
+      let score = (s.healthy ? 120 : 0) + (s.mode === "video" ? 30 : 0) - idx * 2;
       if (audioKeywords.some((kw) => kw && text.includes(kw))) score += 60;
       if (qualityHints.some((qh) => qh && text.includes(qh))) score += 25;
       if (score > bestScore) {
@@ -1568,6 +1680,7 @@
 
   async function loadStreamsForMovie(movie, forceReload = false) {
     if (!movie) return;
+    if (!forceReload) activeOfflinePlaybackItem = null;
     if (!forceReload && currentStreamsKpId === movie.kpId && playerStreams.length) return;
     currentStreamsKpId = movie.kpId;
     playerStreamsLoading = true;
@@ -2875,6 +2988,16 @@
 
         <div class="detail-cta-grid">
           <button class="btn-primary" id="detailWatchBtn" style="height:48px;font-size:15px;">▶ ${movie.mediaType === "SERIES" ? "Смотреть сериал" : "Смотреть фильм"}</button>
+          ${(() => {
+            const dl = findDownloadForKpId(movie.kpId);
+            if (dl?.status === "completed") {
+              return `<button class="btn-primary" id="detailOfflinePlayBtn" style="height:48px;">▶ Офлайн (${esc(formatBytesRu(dl.totalBytes))})</button>`;
+            }
+            if (dl?.status === "downloading") {
+              return `<button class="btn-secondary active" id="detailDownloadBtn" style="height:48px;">↓ ${Math.round((dl.progress || 0) * 100)}% (Отмена)</button>`;
+            }
+            return `<button class="btn-secondary" id="detailDownloadBtn" style="height:48px;">↓ Скачать</button>`;
+          })()}
           <button class="btn-secondary" id="detailTrailerBtn" style="height:48px;">▷ Трейлер</button>
           <button class="btn-secondary ${isInWl ? "active" : ""}" id="detailWishlistBtn" style="height:48px;">${isInWl ? "✓ В желаниях" : "+ В желания"}</button>
           <button class="btn-secondary" id="detailCollectionBtn" style="height:48px;">📁 В коллекцию</button>
@@ -2955,6 +3078,53 @@
     `;
   }
 
+  function renderDownloads() {
+    const completed = offlineDownloads.filter((d) => d.status === "completed");
+    const totalBytes = completed.reduce((acc, d) => acc + (Number(d.totalBytes) || 0), 0);
+    return `
+      <div class="top-bar">
+        <div>
+          <div style="font-size:24px;font-weight:700;">Загрузки (Офлайн)</div>
+          <div class="section-sub">${completed.length} фильмов сохранено на диске · ${esc(formatBytesRu(totalBytes))}</div>
+        </div>
+        <button class="btn-secondary" id="refreshDownloadsBtn">↻ Обновить</button>
+      </div>
+      ${offlineDownloads.length ? `
+        <div class="inset-group">
+          ${offlineDownloads.map((d) => {
+            const pct = Math.round((Number(d.progress) || 0) * 100);
+            const statusText = d.status === "completed"
+              ? `Офлайн · ${d.quality || 720}p · ${formatBytesRu(d.totalBytes)}`
+              : d.status === "downloading"
+                ? `Скачивание ${pct}% · ${formatBytesRu(d.downloadedBytes)}${d.totalBytes ? ` / ${formatBytesRu(d.totalBytes)}` : ""}`
+                : `Ошибка: ${d.error || "прервано"}`;
+            return `
+              <div class="inset-row with-icon" style="cursor:default;">
+                <span class="row-left">
+                  <img class="wishlist-thumb" src="${esc(d.posterUrl)}" alt="" />
+                  <span class="row-text">
+                    <span class="row-title">${esc(d.title)}</span>
+                    <span class="row-sub">${esc(statusText)}${d.audioName ? ` · ${esc(d.audioName)}` : ""}</span>
+                  </span>
+                </span>
+                <span style="display:flex;gap:8px;align-items:center;">
+                  ${d.status === "completed" ? `<button class="btn-primary" data-dl-play="${esc(d.id)}" style="padding:7px 14px;font-size:13px;">▶ Смотреть</button>` : ""}
+                  ${d.status === "downloading" ? `<button class="btn-secondary" data-dl-cancel="${esc(d.id)}" style="padding:7px 12px;font-size:13px;">Отмена</button>` : ""}
+                  ${d.status !== "downloading" ? `<button class="btn-secondary" data-dl-del="${esc(d.id)}" style="padding:7px 12px;font-size:13px;">Удалить</button>` : ""}
+                </span>
+              </div>
+            `;
+          }).join("")}
+        </div>
+      ` : `
+        <div class="card" style="text-align:center;padding:34px;">
+          <div style="font-size:17px;font-weight:600;">Нет скачанных фильмов</div>
+          <div class="section-sub" style="margin-top:6px;">Откройте любой фильм и нажмите «↓ Скачать», чтобы смотреть его без интернета.</div>
+        </div>
+      `}
+    `;
+  }
+
   function renderPlayer() {
     const movie = state.activePlayerMovie;
     if (!movie) return renderCatalog();
@@ -2963,7 +3133,15 @@
     const isFav = state.favorites.some((m) => m.kpId === movie.kpId);
     const isInWl = state.wishlist.some((w) => w.movie?.kpId === movie.kpId);
     const related = CURATED.filter((m) => m.kpId !== movie.kpId).slice(0, 6);
+    const offlineItem = activeOfflinePlaybackItem && String(activeOfflinePlaybackItem.kpId) === String(movie.kpId)
+      ? activeOfflinePlaybackItem
+      : null;
     const activeStream = playerStreams.find((s) => s.id === activeStreamId) || playerStreams[0] || null;
+    const isAutoMode = (state.sourceMode || "auto") !== "manual";
+    const isNativeVideo = Boolean(offlineItem || activeStream?.mode === "video");
+    const videoSrc = offlineItem
+      ? `/api/downloads/file/${encodeURIComponent(offlineItem.id)}`
+      : (activeStream?.mode === "video" ? activeStream.embedUrl : "");
 
     return `
       <div class="top-bar">
@@ -2971,16 +3149,31 @@
           <button class="btn-secondary" id="playerMinimizeBtn">← Мини-плеер</button>
           <div>
             <div style="font-size:18px;font-weight:600;">${esc(movie.title)}</div>
-            <div class="section-sub">${activeStream ? `Источник: ${esc(activeStream.label)}` : (playerStreamsLoading ? "Подбираем рабочий поток..." : "Встроенный плеер")}</div>
+            <div class="section-sub">${
+              offlineItem
+                ? `Офлайн-файл · ${offlineItem.quality || 720}p (${formatBytesRu(offlineItem.totalBytes)})`
+                : (activeStream
+                    ? `${isAutoMode ? "Автоподбор" : "Ручной"}: ${esc(activeStream.label)}`
+                    : (playerStreamsLoading ? "Подбираем рабочий поток..." : "Встроенный плеер"))
+            }</div>
           </div>
         </div>
-        ${activeStream && isSafeStreamUrl(activeStream.directUrl, false) ? `<a class="btn-secondary" href="${esc(activeStream.directUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Открыть отдельно ↗</a>` : ""}
+        ${!offlineItem && activeStream && isSafeStreamUrl(activeStream.directUrl, false) ? `<a class="btn-secondary" href="${esc(activeStream.directUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Открыть отдельно ↗</a>` : ""}
       </div>
 
       <div class="player-layout">
         <div>
           <div class="player-frame-wrap" id="playerFrameHost">
-            ${activeStream && isSafeStreamUrl(activeStream.embedUrl, true) ? `
+            ${isNativeVideo && videoSrc ? `
+              <video
+                id="playerVideo"
+                src="${esc(videoSrc)}"
+                controls
+                autoplay
+                playsinline
+                style="width:100%;height:100%;background:#000;object-fit:contain;"
+              ></video>
+            ` : (activeStream && isSafeStreamUrl(activeStream.embedUrl, true) ? `
               <iframe
                 id="playerIframe"
                 src="${esc(activeStream.embedUrl)}"
@@ -2991,18 +3184,20 @@
               ></iframe>
             ` : `
               <div class="player-loading-overlay">
-                <div>${playerStreamsLoading ? "Загружаем чистый поток без рекламы..." : esc(playerStreamError || "Нет доступных потоков")}</div>
+                <div>${playerStreamsLoading ? "Автоподбор рабочего потока без рекламы..." : esc(playerStreamError || "Нет доступных потоков")}</div>
                 ${!playerStreamsLoading ? `<button class="btn-primary" id="retryStreamsBtn">Повторить</button>` : ""}
               </div>
-            `}
+            `)}
           </div>
 
-          ${playerStreams.length ? `
+          ${!offlineItem && playerStreams.length ? `
             <div class="stream-bar">
-              <span class="section-sub" style="margin-right:4px;">Источник:</span>
+              <button class="stream-chip ${isAutoMode ? "active" : ""}" id="playerSourceModeToggleBtn" title="Переключить Автоподбор / Ручной режим">
+                ${isAutoMode ? "⚡ Авто" : "✋ Ручной"}
+              </button>
               ${playerStreams.map((s) => `
                 <button class="stream-chip ${s.id === activeStream?.id ? "active" : ""}" data-stream-id="${esc(s.id)}">
-                  ${esc(s.label)}${s.latencyMs ? ` · ${s.latencyMs} мс` : ""}
+                  ${s.healthy ? "✓ " : "✕ "}${esc(s.label)}${s.latencyMs ? ` · ${s.latencyMs} мс` : ""}
                 </button>
               `).join("")}
               ${playerStreams.length > 1 ? `<button class="stream-chip" id="playerNextStreamBtn">⇄ Другой</button>` : ""}
@@ -4036,6 +4231,12 @@
     document.getElementById("badgeWishlist").textContent = state.wishlist.filter((w) => !w.completed).length;
     document.getElementById("badgeWatched").textContent = state.watched.length;
     document.getElementById("badgeFavorites").textContent = state.favorites.length;
+    const dlBadge = document.getElementById("badgeDownloads");
+    if (dlBadge) {
+      const doneCnt = offlineDownloads.filter((d) => d.status === "completed").length;
+      const activeCnt = offlineDownloads.filter((d) => d.status === "downloading").length;
+      dlBadge.textContent = activeCnt > 0 ? `${doneCnt}+${activeCnt}` : String(doneCnt);
+    }
     document.getElementById("sidebarAiModel").textContent = state.aiModel === "GEMINI" ? "Gemini 2.5 Flash" : "KinoAI";
     const t = THEMES.find((x) => x.id === state.theme)?.title || "Mauve";
     const bg = BACKGROUNDS.find((x) => x.id === (state.background || "default"));
@@ -4131,7 +4332,38 @@
       render();
     });
     main.querySelector("#detailWatchBtn")?.addEventListener("click", () => {
+      activeOfflinePlaybackItem = null;
       if (state.detailMovie) openMovie(state.detailMovie);
+    });
+    main.querySelector("#detailOfflinePlayBtn")?.addEventListener("click", () => {
+      if (!state.detailMovie) return;
+      const dl = findDownloadForKpId(state.detailMovie.kpId);
+      if (dl?.status === "completed") playOfflineDownloadPc(dl);
+    });
+    main.querySelector("#detailDownloadBtn")?.addEventListener("click", () => {
+      if (!state.detailMovie) return;
+      const dl = findDownloadForKpId(state.detailMovie.kpId);
+      if (dl?.status === "downloading") {
+        cancelPcDownload(dl.id);
+        return;
+      }
+      const qRaw = prompt("Выберите качество MP4 для офлайн-скачивания (360, 480, 720 или 1080):", "720");
+      if (qRaw === null) return;
+      const q = [360, 480, 720, 1080].includes(Number(qRaw.trim())) ? Number(qRaw.trim()) : 720;
+      startPcDownload(state.detailMovie, q);
+    });
+    main.querySelector("#refreshDownloadsBtn")?.addEventListener("click", () => fetchPcDownloads(false));
+    main.querySelectorAll("[data-dl-play]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const item = offlineDownloads.find((d) => d.id === btn.dataset.dlPlay);
+        if (item) playOfflineDownloadPc(item);
+      });
+    });
+    main.querySelectorAll("[data-dl-cancel]").forEach((btn) => {
+      btn.addEventListener("click", () => cancelPcDownload(btn.dataset.dlCancel));
+    });
+    main.querySelectorAll("[data-dl-del]").forEach((btn) => {
+      btn.addEventListener("click", () => deletePcDownload(btn.dataset.dlDel));
     });
     main.querySelector("#detailTrailerBtn")?.addEventListener("click", () => {
       if (!state.detailMovie) return;
@@ -4429,13 +4661,49 @@
       if (state.activePlayerMovie) promptAddTimecodeNotePc(state.activePlayerMovie.kpId);
     });
     main.querySelector("#playerReloadBtn")?.addEventListener("click", () => loadStreamsForMovie(state.activePlayerMovie, true));
+    main.querySelector("#playerSourceModeToggleBtn")?.addEventListener("click", () => {
+      const wasManual = state.sourceMode === "manual";
+      state.sourceMode = wasManual ? "auto" : "manual";
+      saveState();
+      if (state.sourceMode === "auto" && playerStreams.length) {
+        const best = pickPreferredStream(playerStreams);
+        if (best) activeStreamId = best.id;
+      }
+      render(true);
+    });
+    main.querySelectorAll("[data-stream-id]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const picked = playerStreams.find((s) => s.id === btn.dataset.streamId);
+        if (!picked) return;
+        state.sourceMode = "manual";
+        state.manualSourceType = picked.type || "";
+        saveState();
+        activeStreamId = picked.id;
+        render(true);
+      });
+    });
+    // Auto-fallback if native HTML5 <video> errors in Auto mode
+    main.querySelector("#playerVideo")?.addEventListener("error", () => {
+      if (activeOfflinePlaybackItem) return;
+      if ((state.sourceMode || "auto") !== "manual" && playerStreams.length > 1) {
+        const curIdx = playerStreams.findIndex((s) => s.id === activeStreamId);
+        const next = playerStreams.find((s, i) => i !== curIdx && s.healthy) || playerStreams[(curIdx + 1) % playerStreams.length];
+        if (next && next.id !== activeStreamId) {
+          activeStreamId = next.id;
+          render(true);
+        }
+      }
+    });
     main.querySelector("#playerNextStreamBtn")?.addEventListener("click", () => {
       if (playerStreams.length < 2) return;
       const idx = playerStreams.findIndex((s) => s.id === activeStreamId);
       const next = playerStreams[(idx + 1) % playerStreams.length];
       if (next) {
+        state.sourceMode = "manual";
+        state.manualSourceType = next.type || "";
+        saveState();
         activeStreamId = next.id;
-        render();
+        render(true);
       }
     });
     main.querySelector("#playerPinTopBtn")?.addEventListener("click", () => {
@@ -4850,17 +5118,18 @@
 
     if (state.activeTab === "player" && state.activePlayerMovie) {
       const activeStream = playerStreams.find((s) => s.id === activeStreamId) || playerStreams[0] || null;
-      const nextSig = `${state.activePlayerMovie.kpId}::${activeStream?.embedUrl || ""}::${playerStreamsLoading ? "loading" : "ready"}::${playerStreamError || ""}`;
-      const existingFrame = document.getElementById("playerIframe");
-      const inMain = existingFrame && main.contains(existingFrame);
+      const nextSig = `${state.activePlayerMovie.kpId}::${activeOfflinePlaybackItem?.id || ""}::${activeStream?.embedUrl || ""}::${playerStreamsLoading ? "loading" : "ready"}::${playerStreamError || ""}`;
+      const existingMedia = document.getElementById("playerVideo") || document.getElementById("playerIframe");
+      const inMain = existingMedia && main.contains(existingMedia);
       if (!forcePlayerRemount && inMain && mountedPlayerSignature === nextSig) {
-        // Keep the live video iframe intact (prevents fullscreen exit/crash on button clicks or sync!)
+        // Keep the live video element/iframe intact (prevents fullscreen exit/crash on button clicks or sync!)
         updatePlayerButtonsInPlace();
         renderUpdateBanner();
         renderMiniPlayer();
         renderModal();
         return;
       }
+      const existingFrame = document.getElementById("playerIframe");
       const parkedFrame = (!forcePlayerRemount && mountedPlayerSignature === nextSig && existingFrame && !inMain)
         ? existingFrame
         : null;
@@ -4888,6 +5157,7 @@
       else if (state.activeTab === "wishlist") main.innerHTML = renderWishlist();
       else if (state.activeTab === "watched") main.innerHTML = renderWatched();
       else if (state.activeTab === "favorites") main.innerHTML = renderFavorites();
+      else if (state.activeTab === "downloads") main.innerHTML = renderDownloads();
       else if (state.activeTab === "detail") main.innerHTML = renderMovieDetail();
       else if (state.activeTab === "player") main.innerHTML = renderPlayer();
     }
@@ -5539,10 +5809,11 @@
       }
     })
     .catch(() => {
-      if (versionEl) versionEl.textContent = "Mauve v1.9.0";
+      if (versionEl) versionEl.textContent = "Mauve v1.10.0";
     });
 
   render();
+  fetchPcDownloads(true);
   scheduleLiveRecommendationsRefresh(false);
   refreshHandoffInfo(false);
   setInterval(pollIncomingHandoff, 4000);

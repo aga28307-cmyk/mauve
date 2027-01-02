@@ -338,6 +338,28 @@ static double MVStoreDouble(id obj) {
     [ud synchronize];
 }
 
+- (NSString *)sourceSelectionMode {
+    NSString *m = [[NSUserDefaults standardUserDefaults] stringForKey:@"mauve.sourceMode"];
+    return [m isEqualToString:@"manual"] ? @"manual" : @"auto";
+}
+
+- (void)setSourceSelectionMode:(NSString *)mode {
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    [ud setObject:([mode isEqualToString:@"manual"] ? @"manual" : @"auto") forKey:@"mauve.sourceMode"];
+    [ud synchronize];
+}
+
+- (NSString *)manualSourceId {
+    NSString *s = [[NSUserDefaults standardUserDefaults] stringForKey:@"mauve.manualSourceId"];
+    return s ?: @"";
+}
+
+- (void)setManualSourceId:(NSString *)sourceId {
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    [ud setObject:(sourceId ?: @"") forKey:@"mauve.manualSourceId"];
+    [ud synchronize];
+}
+
 #pragma mark - Formatting
 
 + (NSString *)formatTime:(double)seconds {

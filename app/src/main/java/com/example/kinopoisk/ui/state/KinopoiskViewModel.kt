@@ -25,6 +25,8 @@ import com.example.kinopoisk.data.LibraryBackupCodec
 import com.example.kinopoisk.data.MirrorHealthRanker
 import com.example.kinopoisk.data.MovieCollection
 import com.example.kinopoisk.data.MovieTimecodeNote
+import com.example.kinopoisk.data.OfflineDownloadItem
+import com.example.kinopoisk.data.OfflineDownloadManager
 import com.example.kinopoisk.data.PlaybackProgress
 import com.example.kinopoisk.data.PlaybackSpeed
 import com.example.kinopoisk.data.PlayerMirror
@@ -33,6 +35,8 @@ import com.example.kinopoisk.data.RecommendationBasis
 import com.example.kinopoisk.data.ScreenshotOcrService
 import com.example.kinopoisk.data.SeriesAndNotesStore
 import com.example.kinopoisk.data.SeriesProgressState
+import com.example.kinopoisk.data.SourceSelectionMode
+import com.example.kinopoisk.data.TurboDirectResolver
 import com.example.kinopoisk.data.VideoQuality
 import com.example.kinopoisk.data.WatchedItem
 import com.example.kinopoisk.data.WishlistFilter
@@ -105,6 +109,7 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
     private val defaultCustomVoiceoverKey = stringPreferencesKey("default_custom_voiceover_v1")
     private val defaultSpeedKey = stringPreferencesKey("default_playback_speed_v1")
     private val defaultMirrorKey = stringPreferencesKey("default_player_mirror_v1")
+    private val sourceSelectionModeKey = stringPreferencesKey("source_selection_mode_v1")
     private val updateSourceKey = stringPreferencesKey("app_update_source_v1")
     private val updateGithubRepoKey = stringPreferencesKey("app_update_github_repo_v1")
     private val updateCustomUrlKey = stringPreferencesKey("app_update_custom_url_v1")
@@ -118,6 +123,7 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
     private val seriesNotesStore = SeriesAndNotesStore(application)
     private val handoffClient = HandoffClient()
     private val mirrorHealthRanker = MirrorHealthRanker()
+    private val offlineDownloadManager = OfflineDownloadManager(application)
     private val watchedDateFormatter = DateTimeFormatter.ofPattern("d MMM", Locale.forLanguageTag("ru"))
 
     private val database = MauveDatabase.getInstance(application)
@@ -148,7 +154,38 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
     init {
         observeDerivedUiProjections()
         observeSyncAndLocalDatabase()
+        observeOfflineDownloads()
         loadPreferencesAndMigrateLegacyData()
+        probeAllMirrorsAsync()
+    }
+
+    private fun observeOfflineDownloads() {
+        viewModelScope.launch {
+            offlineDownloadManager.downloads.collect { items ->
+                _uiState.update { it.copy(offlineDownloads = items) }
+            }
+        }
+    }
+
+    fun probeAllMirrorsAsync() {
+        viewModelScope.launch(Dispatchers.IO) {
+            PlayerMirror.entries.forEach { mirror ->
+                val ms = TurboDirectResolver.probeMirrorLatency(mirror)
+                val map = if (ms != null) {
+                    mirrorHealthRanker.recordSuccess(mirror, ms)
+                } else {
+                    mirrorHealthRanker.recordFailure(mirror)
+                }
+                _uiState.update { cur ->
+                    val updatedMirror = if (cur.playerSettings.sourceSelectionMode == SourceSelectionMode.AUTO && cur.activePlayerMovie == null) {
+                        mirrorHealthRanker.rankedMirrors().first()
+                    } else {
+                        cur.activePlayerMirror
+                    }
+                    cur.copy(mirrorHealthMap = map, activePlayerMirror = updatedMirror)
+                }
+            }
+        }
     }
 
     private data class CatalogDisplayInputs(
@@ -386,6 +423,9 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
                     val savedMirror = prefs[defaultMirrorKey]?.let {
                         runCatching { PlayerMirror.valueOf(it) }.getOrNull()
                     } ?: PlayerMirror.KINOKINO_RED
+                    val savedSourceMode = prefs[sourceSelectionModeKey]?.let {
+                        runCatching { SourceSelectionMode.valueOf(it) }.getOrNull()
+                    } ?: SourceSelectionMode.AUTO
                     val savedUpdateSource = prefs[updateSourceKey]?.let {
                         runCatching { UpdateSourceType.valueOf(it) }.getOrNull()
                     } ?: UpdateSourceType.AUTO
@@ -437,7 +477,8 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
                             quality = savedQuality,
                             speed = savedSpeed,
                             audioPreset = savedAudioPreset,
-                            customVoiceover = savedCustomVoiceover
+                            customVoiceover = savedCustomVoiceover,
+                            sourceSelectionMode = savedSourceMode
                         ),
                         appUpdate = AppUpdateState(
                             sourceType = savedUpdateSource,
@@ -1713,12 +1754,79 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun reportMirrorFailure(mirror: PlayerMirror) {
         val map = mirrorHealthRanker.recordFailure(mirror)
-        _uiState.update { it.copy(mirrorHealthMap = map) }
+        val shouldAutoFallback = _uiState.value.playerSettings.sourceSelectionMode == SourceSelectionMode.AUTO
+        val next = if (shouldAutoFallback) mirrorHealthRanker.nextBestMirror(mirror) else _uiState.value.activePlayerMirror
+        _uiState.update {
+            it.copy(
+                mirrorHealthMap = map,
+                activePlayerMirror = next
+            )
+        }
     }
 
     fun switchToNextHealthyMirror() {
         val next = mirrorHealthRanker.nextBestMirror(_uiState.value.activePlayerMirror)
-        selectPlayerMirror(next)
+        selectPlayerMirror(next, switchToManual = true)
+    }
+
+    fun setSourceSelectionMode(mode: SourceSelectionMode) {
+        val chosenMirror = if (mode == SourceSelectionMode.AUTO) {
+            mirrorHealthRanker.rankedMirrors().first()
+        } else {
+            _uiState.value.activePlayerMirror
+        }
+        _uiState.update {
+            it.copy(
+                activePlayerMirror = chosenMirror,
+                playerSettings = it.playerSettings.copy(sourceSelectionMode = mode)
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                getApplication<Application>().kinoDataStore.edit { it[sourceSelectionModeKey] = mode.name }
+            }
+        }
+    }
+
+    // ========================
+    // Offline Movie Downloads
+    // ========================
+
+    fun startMovieDownload(movie: CatalogMovie, quality: Int = 720) {
+        offlineDownloadManager.startDownload(movie, quality)
+    }
+
+    fun cancelMovieDownload(id: String) {
+        offlineDownloadManager.cancelDownload(id)
+    }
+
+    fun deleteMovieDownload(id: String) {
+        val curOffline = _uiState.value.activeOfflineFilePath
+        val victim = _uiState.value.offlineDownloads.firstOrNull { it.id == id }
+        offlineDownloadManager.deleteDownload(id)
+        if (victim != null && victim.filePath == curOffline) {
+            _uiState.update { it.copy(activeOfflineFilePath = null) }
+        }
+    }
+
+    fun playOfflineDownload(item: OfflineDownloadItem) {
+        val movie = resolveMovieById(item.kpId).let { base ->
+            if (base.title.startsWith("Фильм #") && item.title.isNotBlank()) {
+                base.copy(title = item.title, posterUrl = item.posterUrl.ifBlank { base.posterUrl })
+            } else base
+        }
+        val saved = _uiState.value.playbackProgressMap[movie.kpId]
+        val resumeSec = saved?.takeIf { it.canResume }?.positionSeconds
+        _uiState.update {
+            it.copy(
+                activePlayerMovie = movie,
+                activeOfflineFilePath = item.filePath,
+                isMiniPlayerVisible = false,
+                isPlayerFullscreen = false,
+                pendingResumeMovieId = null,
+                pendingSeekSeconds = resumeSec
+            )
+        }
     }
 
     // ========================
@@ -1976,9 +2084,17 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
             null
         }
 
+        val chosenMirror = if (state.playerSettings.sourceSelectionMode == SourceSelectionMode.AUTO) {
+            mirrorHealthRanker.rankedMirrors().first()
+        } else {
+            state.activePlayerMirror
+        }
+
         _uiState.update {
             it.copy(
                 activePlayerMovie = movie,
+                activePlayerMirror = chosenMirror,
+                activeOfflineFilePath = null,
                 isMiniPlayerVisible = false,
                 isPlayerFullscreen = false,
                 recentlyWatched = updatedRecent,
@@ -2018,6 +2134,7 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
                 isPlayerFullscreen = false,
                 isMiniPlayerVisible = false,
                 activePlayerMovie = null,
+                activeOfflineFilePath = null,
                 pendingResumeMovieId = null,
                 pendingSeekSeconds = null
             )
@@ -2187,19 +2304,24 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun selectPlayerMirror(mirror: PlayerMirror) {
+    fun selectPlayerMirror(mirror: PlayerMirror, switchToManual: Boolean = false) {
         _uiState.update {
             it.copy(
                 activePlayerMirror = mirror,
+                activeOfflineFilePath = null,
                 playerSettings = it.playerSettings.copy(
                     detectedTracks = emptyList(),
-                    selectedTrackIndex = null
+                    selectedTrackIndex = null,
+                    sourceSelectionMode = if (switchToManual) SourceSelectionMode.MANUAL else it.playerSettings.sourceSelectionMode
                 )
             )
         }
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                getApplication<Application>().kinoDataStore.edit { it[defaultMirrorKey] = mirror.name }
+                getApplication<Application>().kinoDataStore.edit { prefs ->
+                    prefs[defaultMirrorKey] = mirror.name
+                    if (switchToManual) prefs[sourceSelectionModeKey] = SourceSelectionMode.MANUAL.name
+                }
             }
         }
     }

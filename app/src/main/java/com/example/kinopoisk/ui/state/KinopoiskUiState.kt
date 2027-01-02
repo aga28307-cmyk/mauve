@@ -11,6 +11,7 @@ import com.example.kinopoisk.data.HandoffConfig
 import com.example.kinopoisk.data.MirrorHealthSnapshot
 import com.example.kinopoisk.data.MovieCollection
 import com.example.kinopoisk.data.MovieTimecodeNote
+import com.example.kinopoisk.data.OfflineDownloadItem
 import com.example.kinopoisk.data.PlaybackProgress
 import com.example.kinopoisk.data.PlayerMirror
 import com.example.kinopoisk.data.PlayerSettingsState
@@ -103,6 +104,8 @@ data class KinopoiskUiState(
     val selectedFilter: CatalogFilter = CatalogFilter.ALL,
     val activePlayerMovie: CatalogMovie? = null,
     val activePlayerMirror: PlayerMirror = PlayerMirror.KINOKINO_RED,
+    val activeOfflineFilePath: String? = null,
+    val offlineDownloads: List<OfflineDownloadItem> = emptyList(),
     val playerSettings: PlayerSettingsState = PlayerSettingsState(),
     val isPlayerFullscreen: Boolean = false,
 
