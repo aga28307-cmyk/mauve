@@ -10,6 +10,7 @@ import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
@@ -66,7 +67,7 @@ fun KinopoiskTheme(
                 outline = palette.cardBorder,
                 outlineVariant = palette.divider,
                 error = palette.danger,
-                onError = palette.onAccent
+                onError = Color(0xFF140E12)
             )
         } else {
             lightColorScheme(
@@ -94,7 +95,7 @@ fun KinopoiskTheme(
                 outline = palette.cardBorder,
                 outlineVariant = palette.divider,
                 error = palette.danger,
-                onError = palette.onAccent
+                onError = Color.White
             )
         }
     }

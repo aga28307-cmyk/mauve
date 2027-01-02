@@ -14,6 +14,7 @@ import androidx.credentials.exceptions.NoCredentialException
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException
+import kotlinx.coroutines.CancellationException
 import java.security.MessageDigest
 import java.util.UUID
 
@@ -41,8 +42,11 @@ object GoogleSignInHelper {
     }
 
     suspend fun requestGoogleIdToken(context: Context): Result<String> {
-        val activityContext = findActivity(context) ?: context
-        val webClientId = resolveWebClientId(activityContext)
+        val activity = findActivity(context)
+            ?: return Result.failure(
+                IllegalStateException("Вход через Google требует активного экрана приложения.")
+            )
+        val webClientId = resolveWebClientId(activity)
             ?: return Result.failure(
                 IllegalStateException(
                     "Не найден Web Client ID в app/google-services.json. " +
@@ -52,7 +56,7 @@ object GoogleSignInHelper {
             )
 
         return try {
-            val credentialManager = CredentialManager.create(activityContext)
+            val credentialManager = CredentialManager.create(activity)
             val googleSignInOption = GetSignInWithGoogleOption.Builder(webClientId)
                 .setNonce(generateHashedNonce())
                 .build()
@@ -62,7 +66,7 @@ object GoogleSignInHelper {
                 .build()
 
             val response = credentialManager.getCredential(
-                context = activityContext,
+                context = activity,
                 request = request
             )
 
@@ -75,6 +79,8 @@ object GoogleSignInHelper {
             } else {
                 Result.failure(IllegalStateException("Получен неподдерживаемый тип учётных данных Google."))
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: GetCredentialCancellationException) {
             Result.failure(GoogleSignInCancelledException())
         } catch (_: NoCredentialException) {
@@ -105,8 +111,13 @@ object GoogleSignInHelper {
     }
 
     suspend fun clearCredentialState(context: Context) {
-        runCatching {
-            CredentialManager.create(context).clearCredentialState(ClearCredentialStateRequest())
+        try {
+            CredentialManager.create(context.applicationContext)
+                .clearCredentialState(ClearCredentialStateRequest())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Non-fatal on sign-out
         }
     }
 

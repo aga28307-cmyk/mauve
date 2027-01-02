@@ -84,4 +84,20 @@ class UrlInterceptorTest {
             UrlInterceptor.buildSearchUrl("kinopoisk.ru/film/435/")
         )
     }
+
+    @Test
+    fun kinopoiskUrlInterceptorRequiresNumericMediaId() {
+        val interceptor = KinopoiskUrlInterceptor()
+        assertEquals(
+            UrlInterceptionResult.Allow,
+            interceptor.evaluateUrl("https://www.kinopoisk.ru/film/")
+        )
+        assertEquals(
+            UrlInterceptionResult.Allow,
+            interceptor.evaluateUrl("https://www.kinopoisk.ru/series/")
+        )
+        val redirect = interceptor.evaluateUrl("https://www.kinopoisk.ru/film/258687/")
+        assertTrue(redirect is UrlInterceptionResult.RedirectToPlayer)
+        assertEquals("258687", (redirect as UrlInterceptionResult.RedirectToPlayer).mediaId)
+    }
 }

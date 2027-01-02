@@ -34,7 +34,31 @@ class CatalogRepository(
     fun getAllCuratedMovies(): List<CatalogMovie> = CuratedKinopoiskCatalog.map(::withCuratedCast)
 
     fun findById(kpId: String): CatalogMovie? {
-        return detailCache[kpId] ?: CuratedKinopoiskCatalog.firstOrNull { it.kpId == kpId }?.let(::withCuratedCast)
+        val curated = CuratedKinopoiskCatalog.firstOrNull { it.kpId == kpId }?.let(::withCuratedCast)
+        val cached = detailCache[kpId]?.takeUnless(::isStubMovie)
+        return when {
+            cached != null && curated != null -> cached.copy(
+                title = curated.title.ifBlank { cached.title },
+                originalTitle = curated.originalTitle.ifBlank { cached.originalTitle },
+                year = if (curated.year > 0) curated.year else cached.year,
+                ratingKp = if (curated.ratingKp > 0.0) curated.ratingKp else cached.ratingKp,
+                mediaType = curated.mediaType,
+                cast = cached.cast.ifEmpty { curated.cast },
+                synopsis = if (isPlaceholderSynopsis(cached.synopsis)) curated.synopsis else cached.synopsis
+            )
+            cached != null -> cached
+            else -> curated
+        }
+    }
+
+    private fun isStubMovie(movie: CatalogMovie): Boolean {
+        return (movie.title.startsWith("Фильм #") || movie.title.startsWith("Сериал #")) &&
+            movie.year == 0 &&
+            movie.ratingKp == 0.0
+    }
+
+    private fun isLikelyNumericTitle(trimmed: String): Boolean {
+        return trimmed.all(Char::isDigit) && trimmed.length in 3..4 && findById(trimmed) == null
     }
 
     fun withCuratedCast(movie: CatalogMovie): CatalogMovie {
@@ -49,9 +73,16 @@ class CatalogRepository(
      */
     suspend fun fetchMovieDetails(movie: CatalogMovie): CatalogMovie = withContext(Dispatchers.IO) {
         val base = withCuratedCast(movie)
-        detailCache[base.kpId]?.let { cached ->
+        detailCache[base.kpId]?.takeUnless(::isStubMovie)?.let { cached ->
             if (cached.cast.isNotEmpty() && !isPlaceholderSynopsis(cached.synopsis)) {
-                return@withContext cached
+                return@withContext if (isStubMovie(base)) {
+                    cached
+                } else {
+                    base.copy(
+                        cast = base.cast.ifEmpty { cached.cast },
+                        synopsis = if (isPlaceholderSynopsis(base.synopsis)) cached.synopsis else base.synopsis
+                    )
+                }
             }
         }
 
@@ -71,7 +102,9 @@ class CatalogRepository(
             cast = fetchedCast,
             synopsis = enrichedSynopsis
         )
-        detailCache[base.kpId] = enriched
+        if (!isStubMovie(enriched)) {
+            detailCache[base.kpId] = enriched
+        }
         enriched
     }
 
@@ -225,7 +258,8 @@ class CatalogRepository(
                 MediaType.FILM
             }
             val id = urlMatch.groupValues[2]
-            return findById(id) ?: CatalogMovie(
+            val existing = findById(id)?.takeUnless(::isStubMovie)
+            return existing ?: CatalogMovie(
                 kpId = id,
                 title = if (type == MediaType.SERIES) "Сериал #$id" else "Фильм #$id",
                 mediaType = type,
@@ -234,7 +268,7 @@ class CatalogRepository(
         }
 
         if (trimmed.all { it.isDigit() } && trimmed.length in 3..9) {
-            return findById(trimmed) ?: CatalogMovie(
+            return findById(trimmed)?.takeUnless(::isStubMovie) ?: CatalogMovie(
                 kpId = trimmed,
                 title = "Фильм #$trimmed",
                 mediaType = MediaType.FILM,
@@ -254,14 +288,33 @@ class CatalogRepository(
         val trimmed = query.trim()
         if (trimmed.length < 2) return@withContext emptyList()
 
+        val isDirectUrl = DIRECT_URL_REGEX.containsMatchIn(trimmed)
+        val numericTitleCandidate = isLikelyNumericTitle(trimmed)
         val direct = parseDirectMediaInput(trimmed)
-        if (direct != null) return@withContext listOf(direct)
+        if (direct != null && (isDirectUrl || !numericTitleCandidate)) {
+            return@withContext listOf(direct)
+        }
 
         val kpResults = queryKinopoiskSuggestV2(trimmed)
-        if (kpResults.isNotEmpty()) return@withContext kpResults
+        if (kpResults.isNotEmpty()) {
+            return@withContext if (direct != null && kpResults.none { it.kpId == direct.kpId }) {
+                kpResults + direct
+            } else {
+                kpResults
+            }
+        }
 
         // Automatic fallback to Wikidata P2603 (Kinopoisk Film ID)
-        queryWikidataKinopoiskFallback(trimmed)
+        val wdResults = queryWikidataKinopoiskFallback(trimmed)
+        if (wdResults.isNotEmpty()) {
+            return@withContext if (direct != null && wdResults.none { it.kpId == direct.kpId }) {
+                wdResults + direct
+            } else {
+                wdResults
+            }
+        }
+
+        if (direct != null) listOf(direct) else emptyList()
     }
 
     /**
@@ -498,16 +551,23 @@ class CatalogRepository(
      * tries normalized variants sequentially until a reliable Kinopoisk match is found.
      */
     suspend fun searchBestMatch(rawTitle: String): CatalogMovie? = withContext(Dispatchers.IO) {
-        parseDirectMediaInput(rawTitle)?.let { return@withContext it }
+        val trimmed = rawTitle.trim()
+        val isDirectUrl = DIRECT_URL_REGEX.containsMatchIn(trimmed)
+        val numericTitleCandidate = isLikelyNumericTitle(trimmed)
+        val direct = parseDirectMediaInput(trimmed)
+        if (direct != null && (isDirectUrl || !numericTitleCandidate)) {
+            return@withContext direct
+        }
 
         val variants = WishlistTextParser.buildSearchVariants(rawTitle)
         for (variant in variants) {
             val results = searchOnline(variant)
             if (results.isNotEmpty()) {
-                return@withContext pickBestCandidate(variant, results)
+                val nonStubs = results.filterNot(::isStubMovie)
+                return@withContext pickBestCandidate(variant, nonStubs.ifEmpty { results })
             }
         }
-        null
+        direct
     }
 
     private fun pickBestCandidate(query: String, candidates: List<CatalogMovie>): CatalogMovie {
@@ -596,15 +656,11 @@ class CatalogRepository(
                 ?: continue
             if (!seenKpIds.add(kpId)) continue
 
-            findById(kpId)?.let {
-                results.add(it)
-                continue
-            }
-
+            val cached = findById(kpId)?.takeUnless(::isStubMovie)
             val labels = entity["labels"] as? Map<*, *>
             val ruTitle = ((labels?.get("ru") as? Map<*, *>)?.get("value") as? String)?.trim()
             val enTitle = ((labels?.get("en") as? Map<*, *>)?.get("value") as? String)?.trim()
-            val title = ruTitle?.takeIf { it.isNotBlank() } ?: enTitle ?: continue
+            val apiTitle = ruTitle?.takeIf { it.isNotBlank() } ?: enTitle.orEmpty()
 
             val descriptions = entity["descriptions"] as? Map<*, *>
             val ruDesc = ((descriptions?.get("ru") as? Map<*, *>)?.get("value") as? String).orEmpty()
@@ -616,6 +672,20 @@ class CatalogRepository(
                 combinedDesc.contains("miniseries")
 
             val year = extractYearFromClaims(claims) ?: extractYearFromText(combinedDesc) ?: 0
+
+            if (cached != null) {
+                results.add(
+                    cached.copy(
+                        title = cached.title.ifBlank { apiTitle },
+                        originalTitle = cached.originalTitle.ifBlank { enTitle.orEmpty().takeIf { it != cached.title }.orEmpty() },
+                        year = if (cached.year > 0) cached.year else year,
+                        synopsis = if (isPlaceholderSynopsis(cached.synopsis) && ruDesc.isNotBlank()) ruDesc else cached.synopsis
+                    )
+                )
+                continue
+            }
+
+            val title = apiTitle.takeIf { it.isNotBlank() } ?: continue
 
             results.add(
                 CatalogMovie(
@@ -714,9 +784,15 @@ class CatalogRepository(
             ?: ((posters?.get("hdVertical") as? Map<*, *>)?.get("avatarsUrl") as? String)
         val posterUrl = normalizePosterUrl(rawAvatar) ?: CatalogMovie.defaultPosterUrl(id)
 
-        val curated = findById(id)
+        val curated = findById(id)?.takeUnless(::isStubMovie)
         if (curated != null) {
-            return if (rawAvatar != null) curated.copy(posterUrl = posterUrl) else curated
+            return curated.copy(
+                title = curated.title.ifBlank { title },
+                originalTitle = curated.originalTitle.ifBlank { originalTitle.takeIf { it != curated.title }.orEmpty() },
+                year = if (curated.year > 0) curated.year else year,
+                ratingKp = if (curated.ratingKp > 0.0) curated.ratingKp else rating,
+                posterUrl = if (rawAvatar != null) posterUrl else curated.posterUrl
+            )
         }
 
         return CatalogMovie(
@@ -761,13 +837,19 @@ class CatalogRepository(
             val root = anyListAdapter.fromJson(trimmed) ?: return emptyList()
             val itemsList = root.getOrNull(1) as? List<*> ?: return emptyList()
             for (entry in itemsList) {
-                val parsed = when (entry) {
-                    is Map<*, *> -> parseSuggestMap(entry)
-                    is List<*> -> entry.firstNotNullOfOrNull { (it as? Map<*, *>)?.let(::parseSuggestMap) }
-                    else -> null
-                }
-                if (parsed != null && seenIds.add(parsed.kpId)) {
-                    results.add(parsed)
+                when (entry) {
+                    is Map<*, *> -> {
+                        parseSuggestMap(entry)?.let { parsed ->
+                            if (seenIds.add(parsed.kpId)) results.add(parsed)
+                        }
+                    }
+                    is List<*> -> {
+                        for (nested in entry) {
+                            (nested as? Map<*, *>)?.let(::parseSuggestMap)?.let { parsed ->
+                                if (seenIds.add(parsed.kpId)) results.add(parsed)
+                            }
+                        }
+                    }
                 }
             }
         }

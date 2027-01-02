@@ -191,6 +191,9 @@ fun PlayerScreen(
 
     // Smart fallback progress ticker when a cross-origin iframe isolates HTML5 <video> currentTime
     val latestProgressReported by rememberUpdatedState(onProgressReported)
+    val latestDetectedTracksChanged by rememberUpdatedState(onDetectedTracksChanged)
+    val latestSeekConsumed by rememberUpdatedState(onSeekConsumed)
+    val latestToggleFullscreen by rememberUpdatedState(onToggleFullscreen)
     LaunchedEffect(movie.kpId, showLoadingVeil, playerError) {
         if (showLoadingVeil || playerError != null) return@LaunchedEffect
         var elapsed = savedProgress?.positionSeconds ?: 0L
@@ -231,13 +234,13 @@ fun PlayerScreen(
                 onProgressChanged = { loadingProgress = it },
                 onErrorChanged = { playerError = it },
                 onRetry = { reloadNonce++ },
-                onDetectedTracksChanged = onDetectedTracksChanged,
+                onDetectedTracksChanged = { latestDetectedTracksChanged(it) },
                 onPlaybackTimeReported = { pos, dur ->
                     hasNativeTimeUpdate = true
-                    onProgressReported(pos, dur)
+                    latestProgressReported(pos, dur)
                 },
-                onSeekConsumed = onSeekConsumed,
-                onNativeFullscreenChanged = onToggleFullscreen,
+                onSeekConsumed = { latestSeekConsumed() },
+                onNativeFullscreenChanged = { latestToggleFullscreen(it) },
                 modifier = Modifier.fillMaxSize()
             )
         }
@@ -431,60 +434,55 @@ fun PlayerScreen(
                     .weight(1f)
                     .fillMaxWidth()
             ) {
-                LazyColumn(
+                Column(
                     modifier = Modifier
                         .weight(1.45f)
-                        .fillMaxHeight(),
-                    contentPadding = PaddingValues(
-                        start = 24.dp,
-                        end = 18.dp,
-                        top = 16.dp,
-                        bottom = 28.dp
-                    ),
+                        .fillMaxHeight()
+                        .verticalScroll(rememberScrollState())
+                        .padding(
+                            start = 24.dp,
+                            end = 18.dp,
+                            top = 16.dp,
+                            bottom = 28.dp
+                        ),
                     verticalArrangement = Arrangement.spacedBy(18.dp)
                 ) {
-                    item {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .aspectRatio(16f / 9f)
-                                .clip(RoundedCornerShape(26.dp))
-                                .border(1.dp, colors.glassBorderBrush, RoundedCornerShape(26.dp))
-                        ) {
-                            livePlayerContent(livePlayerParams)
-                        }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(16f / 9f)
+                            .clip(RoundedCornerShape(26.dp))
+                            .border(1.dp, colors.glassBorderBrush, RoundedCornerShape(26.dp))
+                    ) {
+                        livePlayerContent(livePlayerParams)
                     }
 
                     if (showResumePrompt && savedProgress != null && savedProgress.canResume) {
-                        item {
-                            ResumePlaybackBanner(
-                                progress = savedProgress,
-                                onResume = onResumeSavedPosition,
-                                onStartOver = onStartFromBeginning,
-                                onDismiss = onDismissResumePrompt
-                            )
-                        }
-                    }
-
-                    item {
-                        MovieDetailsSection(
-                            movie = movie,
-                            isFavorite = isFavorite,
-                            isLiked = isLiked,
-                            isWatched = isWatched,
-                            isInWishlist = isInWishlist,
-                            savedProgress = savedProgress,
-                            playerSettings = playerSettings,
-                            onOpenSettings = { showSettingsSheet = true },
-                            onResumeSaved = onResumeSavedPosition,
-                            onToggleFavorite = { onToggleFavorite(movie) },
-                            onToggleLiked = { onToggleLiked(movie) },
-                            onToggleWatched = { onToggleWatched(movie) },
-                            onToggleWishlist = { onToggleWishlist(movie) },
-                            onReload = { reloadNonce++ },
-                            onFullscreen = { onToggleFullscreen(true) }
+                        ResumePlaybackBanner(
+                            progress = savedProgress,
+                            onResume = onResumeSavedPosition,
+                            onStartOver = onStartFromBeginning,
+                            onDismiss = onDismissResumePrompt
                         )
                     }
+
+                    MovieDetailsSection(
+                        movie = movie,
+                        isFavorite = isFavorite,
+                        isLiked = isLiked,
+                        isWatched = isWatched,
+                        isInWishlist = isInWishlist,
+                        savedProgress = savedProgress,
+                        playerSettings = playerSettings,
+                        onOpenSettings = { showSettingsSheet = true },
+                        onResumeSaved = onResumeSavedPosition,
+                        onToggleFavorite = { onToggleFavorite(movie) },
+                        onToggleLiked = { onToggleLiked(movie) },
+                        onToggleWatched = { onToggleWatched(movie) },
+                        onToggleWishlist = { onToggleWishlist(movie) },
+                        onReload = { reloadNonce++ },
+                        onFullscreen = { onToggleFullscreen(true) }
+                    )
                 }
 
                 // Right Vertical Divider
@@ -1484,14 +1482,26 @@ private fun EmbeddedCinemaPlayerView(
         label = "player_load_progress"
     )
 
-    // Execute pending resume/restart seek inside WebView player
+    val latestOnSeekConsumed by rememberUpdatedState(onSeekConsumed)
+
+    // Execute pending resume/restart seek with bounded retry until the <video> element is ready
     LaunchedEffect(pendingSeekSeconds, webViewRef) {
         val targetSeconds = pendingSeekSeconds ?: return@LaunchedEffect
         val wv = webViewRef ?: return@LaunchedEffect
-        wv.evaluateJavascript(buildSeekToJs(targetSeconds), null)
-        delay(1200L)
-        wv.evaluateJavascript(buildSeekToJs(targetSeconds), null)
-        onSeekConsumed()
+        val seekJs = buildSeekToJs(targetSeconds)
+        var applied = false
+        for (attempt in 0 until 15) {
+            if (applied) break
+            val defer = kotlinx.coroutines.CompletableDeferred<Boolean>()
+            wv.evaluateJavascript(seekJs) { rawResult ->
+                defer.complete(rawResult?.contains("APPLIED") == true)
+            }
+            applied = defer.await()
+            if (!applied) {
+                delay(800L)
+            }
+        }
+        latestOnSeekConsumed()
     }
 
     // Apply live playback speed whenever user changes it
@@ -1519,19 +1529,30 @@ private fun EmbeddedCinemaPlayerView(
         wv.evaluateJavascript(buildSelectTrackIndexJs(idx), null)
     }
 
-    // Apply default audio preset / custom voiceover automatically once player tracks appear
+    // Apply default audio preset / custom voiceover or explicit track index once player tracks appear
     var autoAppliedAudioSignature by remember(loadSignature) { mutableStateOf("") }
     LaunchedEffect(
+        playerSettings.selectedTrackIndex,
         playerSettings.audioPreset,
         playerSettings.customVoiceover,
-        playerSettings.detectedTracks.size,
+        playerSettings.detectedTracks,
         webViewRef
     ) {
-        val keywords = playerSettings.effectiveAudioKeywords
-        if (playerSettings.selectedTrackIndex != null || keywords.isEmpty()) {
+        val wv = webViewRef ?: return@LaunchedEffect
+        val explicitIdx = playerSettings.selectedTrackIndex
+        if (explicitIdx != null) {
+            val activeMatches = playerSettings.detectedTracks.any { it.index == explicitIdx && it.isActive }
+            if (!activeMatches && playerSettings.detectedTracks.isNotEmpty()) {
+                val sig = "$loadSignature|idx:$explicitIdx"
+                if (sig != autoAppliedAudioSignature) {
+                    autoAppliedAudioSignature = sig
+                    wv.evaluateJavascript(buildSelectTrackIndexJs(explicitIdx), null)
+                }
+            }
             return@LaunchedEffect
         }
-        val wv = webViewRef ?: return@LaunchedEffect
+        val keywords = playerSettings.effectiveAudioKeywords
+        if (keywords.isEmpty()) return@LaunchedEffect
         val sig = "$loadSignature|${keywords.joinToString(",")}|${playerSettings.detectedTracks.size > 0}"
         if (sig == autoAppliedAudioSignature) return@LaunchedEffect
         autoAppliedAudioSignature = sig
@@ -1705,8 +1726,13 @@ private fun EmbeddedCinemaPlayerView(
                                     wv.evaluateJavascript(qualityJs, null)
                                     mainHandler.postDelayed({ wv.evaluateJavascript(qualityJs, null) }, 1400L)
                                 }
+                                val explicitIdx = latestSettings.selectedTrackIndex
                                 val voiceKeywords = latestSettings.effectiveAudioKeywords
-                                if (latestSettings.selectedTrackIndex == null && voiceKeywords.isNotEmpty()) {
+                                if (explicitIdx != null) {
+                                    val idxJs = buildSelectTrackIndexJs(explicitIdx)
+                                    mainHandler.postDelayed({ wv.evaluateJavascript(idxJs, null) }, 1100L)
+                                    mainHandler.postDelayed({ wv.evaluateJavascript(idxJs, null) }, 2600L)
+                                } else if (voiceKeywords.isNotEmpty()) {
                                     val presetJs = buildSelectPresetJs(voiceKeywords)
                                     mainHandler.postDelayed({ wv.evaluateJavascript(presetJs, null) }, 1100L)
                                     mainHandler.postDelayed({ wv.evaluateJavascript(presetJs, null) }, 2600L)
@@ -2153,9 +2179,13 @@ private const val INSTALL_PLAYER_BRIDGE_JS = """
 private fun buildSeekToJs(seconds: Long): String = """
 (function() {
   try {
+    var applied = false;
     var videos = document.querySelectorAll('video');
     for (var i = 0; i < videos.length; i++) {
-      videos[i].currentTime = $seconds;
+      if (videos[i].readyState >= 1) {
+        videos[i].currentTime = $seconds;
+        if (Math.abs(videos[i].currentTime - $seconds) <= 3) applied = true;
+      }
       if (videos[i].paused) { try { videos[i].play(); } catch (e) {} }
     }
     var frames = document.querySelectorAll('iframe');
@@ -2165,7 +2195,10 @@ private fun buildSeekToJs(seconds: Long): String = """
         if (doc) {
           var innerVideos = doc.querySelectorAll('video');
           for (var k = 0; k < innerVideos.length; k++) {
-            innerVideos[k].currentTime = $seconds;
+            if (innerVideos[k].readyState >= 1) {
+              innerVideos[k].currentTime = $seconds;
+              if (Math.abs(innerVideos[k].currentTime - $seconds) <= 3) applied = true;
+            }
             if (innerVideos[k].paused) { try { innerVideos[k].play(); } catch (e) {} }
           }
         }
@@ -2175,7 +2208,10 @@ private fun buildSeekToJs(seconds: Long): String = """
         frames[j].contentWindow.postMessage({ api: 'play' }, '*');
       } catch (e) {}
     }
-  } catch (e) {}
+    return applied ? 'APPLIED' : 'WAITING';
+  } catch (e) {
+    return 'WAITING';
+  }
 })();
 """.trimIndent()
 

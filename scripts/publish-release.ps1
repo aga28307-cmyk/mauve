@@ -3,7 +3,8 @@
     [string]$Version = "",
     [Parameter(Mandatory = $false)]
     [string]$Notes = "",
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    [switch]$SkipCydia
 )
 
 $ErrorActionPreference = "Stop"
@@ -68,6 +69,13 @@ if ($relExists) {
     gh release edit $Tag --notes $Notes
 } else {
     gh release create $Tag $ApkNamed $ExePath --title "Mauve $Tag" --notes $Notes
+}
+
+if (-not $SkipCydia) {
+    Write-Host "[+] Building iOS 9 .deb and publishing Cydia repo..." -ForegroundColor Yellow
+    & (Join-Path $PSScriptRoot "publish-cydia.ps1")
+    $debFile = Get-ChildItem (Join-Path (Split-Path -Parent $PSScriptRoot) "ios9-mauve\repo\debs") -Filter *.deb -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($debFile) { gh release upload $Tag $debFile.FullName --clobber }
 }
 
 Write-Host "SUCCESS! Published https://github.com/aga28307-cmyk/mauve/releases/tag/$Tag" -ForegroundColor Green

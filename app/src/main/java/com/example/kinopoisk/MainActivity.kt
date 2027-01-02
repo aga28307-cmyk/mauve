@@ -4,9 +4,8 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
-import android.view.WindowInsets
-import android.view.WindowInsetsController
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -28,10 +27,17 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
         )
-        window.isNavigationBarContrastEnforced = false
-        window.attributes = window.attributes.apply {
-            layoutInDisplayCutoutMode =
-                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                } else {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+            }
         }
 
         setContent {
@@ -72,11 +78,6 @@ class MainActivity : ComponentActivity() {
     private fun hideSystemBarsNow() {
         val decor = window.decorView
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        window.insetsController?.apply {
-            systemBarsBehavior =
-                WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
-        }
         WindowCompat.getInsetsController(window, decor).apply {
             systemBarsBehavior =
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -86,9 +87,6 @@ class MainActivity : ComponentActivity() {
 
     private fun showSystemBarsNow() {
         val decor = window.decorView
-        window.insetsController?.show(
-            WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars()
-        )
         WindowCompat.getInsetsController(window, decor)
             .show(WindowInsetsCompat.Type.systemBars())
     }

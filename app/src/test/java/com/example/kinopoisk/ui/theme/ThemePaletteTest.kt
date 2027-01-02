@@ -71,4 +71,17 @@ class ThemePaletteTest {
         assertTrue(AppAccentColor.entries.count { !it.isNewPalette } == 6)
         assertTrue(AppAccentColor.entries.count { it.isNewPalette } >= 8)
     }
+
+    @Test
+    fun semanticStatusColorsAreDistinctFromAccentAndEachOther() {
+        for (preset in AppThemePreset.entries) {
+            for (accent in AppAccentColor.entries) {
+                val palette = resolveCinemaPalette(preset, accent)
+                assertNotEquals(palette.success, palette.danger)
+                assertNotEquals(palette.success, palette.warning)
+                assertNotEquals(palette.warning, palette.danger)
+                assertNotEquals(palette.danger, palette.accent)
+            }
+        }
+    }
 }

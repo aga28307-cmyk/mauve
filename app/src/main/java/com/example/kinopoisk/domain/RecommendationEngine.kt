@@ -79,8 +79,8 @@ object RecommendationEngine {
         val candidates = candidatePool.filter {
             it.kpId !in watchedIds && it.kpId !in seedIds && it.kpId !in lowRatedIds
         }
-            .ifEmpty { candidatePool.filter { it.kpId !in seedIds } }
-            .ifEmpty { candidatePool }
+            .ifEmpty { candidatePool.filter { it.kpId !in seedIds && it.kpId !in lowRatedIds } }
+            .ifEmpty { candidatePool.filter { it.kpId !in lowRatedIds } }
 
         if (seeds.isEmpty()) {
             return emptyList()
@@ -143,21 +143,29 @@ object RecommendationEngine {
         return candidates.map { candidate ->
             var score = 0.0
 
-            // 1. Genre affinity (up to 60 pts) minus penalties from low-rated genres
+            // 1. Genre affinity (up to 60 pts), normalized by genre count, minus penalties from low-rated genres
             val matchedGenres = mutableListOf<String>()
+            val effectiveGenreCount = candidate.genres
+                .count { it.lowercase() !in genericGenreLabels }
+                .coerceAtLeast(1)
+            val genreNormFactor = kotlin.math.sqrt(effectiveGenreCount.toDouble())
+            var positiveGenreScore = 0.0
+            var penaltyGenreScore = 0.0
             candidate.genres.forEach { genre ->
                 val key = genre.lowercase()
                 if (key in genericGenreLabels) return@forEach
                 val weight = genreWeights[key]
                 if (weight != null) {
-                    score += (weight / maxGenreWeight) * 24.0
+                    positiveGenreScore += (weight / maxGenreWeight) * 28.0
                     matchedGenres.add(genre)
                 }
                 val penalty = dislikedGenrePenalties[key]
-                if (penalty != null && weight == null) {
-                    score -= penalty.coerceAtMost(18.0)
+                if (penalty != null) {
+                    val effectivePenalty = if (weight == null) penalty else penalty * 0.45
+                    penaltyGenreScore += effectivePenalty
                 }
             }
+            score += (positiveGenreScore / genreNormFactor) - penaltyGenreScore.coerceAtMost(24.0)
             score = score.coerceIn(-12.0, 60.0)
 
             // 2. Live online semantic relevance boost (same director / franchise / Wikidata / live search)

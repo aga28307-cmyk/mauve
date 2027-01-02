@@ -11,6 +11,7 @@ import com.google.firebase.auth.FirebaseAuthWeakPasswordException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.UserProfileChangeRequest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -52,11 +53,30 @@ class FirebaseAuthService : AuthService {
     override val currentUser: StateFlow<AuthUser?> = _currentUser.asStateFlow()
 
     private val authStateListener = FirebaseAuth.AuthStateListener { firebaseAuth ->
-        _currentUser.value = firebaseAuth.currentUser?.toAuthUser()
+        val latest = firebaseAuth.currentUser?.toAuthUser()
+        val prev = _currentUser.value
+        // Preserve freshly entered displayName if AuthStateListener fires before profile reload completes
+        _currentUser.value = if (latest != null && prev != null && latest.uid == prev.uid &&
+            latest.displayName.isBlank() && prev.displayName.isNotBlank()
+        ) {
+            latest.copy(displayName = prev.displayName)
+        } else {
+            latest
+        }
     }
 
     init {
         auth?.addAuthStateListener(authStateListener)
+    }
+
+    private suspend fun <T> runAuthCatching(block: suspend () -> T): Result<T> {
+        return try {
+            Result.success(block())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Result.failure(mapAuthException(e))
+        }
     }
 
     override suspend fun register(
@@ -72,24 +92,29 @@ class FirebaseAuthService : AuthService {
         val firebaseAuth = auth
             ?: return Result.failure(IllegalStateException("Firebase Auth не инициализирован."))
 
-        return runCatching {
+        return runAuthCatching {
             val result = firebaseAuth.createUserWithEmailAndPassword(cleanEmail, password).await()
             val firebaseUser = result.user
                 ?: throw IllegalStateException("Не удалось получить данные созданного аккаунта.")
 
             if (cleanName.isNotBlank()) {
-                runCatching {
+                try {
                     val profileReq = UserProfileChangeRequest.Builder()
                         .setDisplayName(cleanName)
                         .build()
                     firebaseUser.updateProfile(profileReq).await()
+                    firebaseUser.reload().await()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Non-fatal: local AuthUser still keeps cleanName and Firestore profile syncs it
                 }
             }
 
             val mapped = firebaseUser.toAuthUser(overrideDisplayName = cleanName.ifBlank { null })
             _currentUser.value = mapped
             mapped
-        }.recoverCatching { throw mapAuthException(it) }
+        }
     }
 
     override suspend fun signIn(email: String, password: String): Result<AuthUser> {
@@ -100,14 +125,14 @@ class FirebaseAuthService : AuthService {
         val firebaseAuth = auth
             ?: return Result.failure(IllegalStateException("Firebase Auth не инициализирован."))
 
-        return runCatching {
+        return runAuthCatching {
             val result = firebaseAuth.signInWithEmailAndPassword(cleanEmail, password).await()
             val firebaseUser = result.user
                 ?: throw IllegalStateException("Не удалось выполнить вход.")
             val mapped = firebaseUser.toAuthUser()
             _currentUser.value = mapped
             mapped
-        }.recoverCatching { throw mapAuthException(it) }
+        }
     }
 
     override suspend fun signInWithGoogleIdToken(idToken: String): Result<AuthUser> {
@@ -118,7 +143,7 @@ class FirebaseAuthService : AuthService {
         val firebaseAuth = auth
             ?: return Result.failure(IllegalStateException("Firebase Auth не инициализирован."))
 
-        return runCatching {
+        return runAuthCatching {
             val credential = GoogleAuthProvider.getCredential(cleanToken, null)
             val result = firebaseAuth.signInWithCredential(credential).await()
             val firebaseUser = result.user
@@ -126,13 +151,18 @@ class FirebaseAuthService : AuthService {
             val mapped = firebaseUser.toAuthUser()
             _currentUser.value = mapped
             mapped
-        }.recoverCatching { throw mapAuthException(it) }
+        }
     }
 
     override suspend fun signOut(): Result<Unit> {
-        return runCatching {
+        return try {
             auth?.signOut()
             _currentUser.value = null
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Result.failure(mapAuthException(e))
         }
     }
 
@@ -144,10 +174,9 @@ class FirebaseAuthService : AuthService {
         val firebaseAuth = auth
             ?: return Result.failure(IllegalStateException("Firebase Auth не инициализирован."))
 
-        return runCatching {
+        return runAuthCatching {
             firebaseAuth.sendPasswordResetEmail(cleanEmail).await()
-            Unit
-        }.recoverCatching { throw mapAuthException(it) }
+        }
     }
 
     override suspend fun updateDisplayName(displayName: String): Result<AuthUser> {
@@ -158,15 +187,22 @@ class FirebaseAuthService : AuthService {
         val firebaseUser = auth?.currentUser
             ?: return Result.failure(IllegalStateException("Сначала войдите в аккаунт."))
 
-        return runCatching {
+        return runAuthCatching {
             val profileReq = UserProfileChangeRequest.Builder()
                 .setDisplayName(cleanName)
                 .build()
             firebaseUser.updateProfile(profileReq).await()
+            try {
+                firebaseUser.reload().await()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Keep updated name locally
+            }
             val updated = firebaseUser.toAuthUser(overrideDisplayName = cleanName)
             _currentUser.value = updated
             updated
-        }.recoverCatching { throw mapAuthException(it) }
+        }
     }
 
     private fun FirebaseUser.toAuthUser(overrideDisplayName: String? = null): AuthUser {

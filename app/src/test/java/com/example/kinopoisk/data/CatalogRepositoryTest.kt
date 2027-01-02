@@ -163,4 +163,57 @@ class CatalogRepositoryTest {
         assertTrue(variants.contains("Интерстеллар"))
         assertTrue(variants.contains("Interstellar"))
     }
+
+    @Test
+    fun parsesAllItemsFromNestedSuggestLists() {
+        val nestedJson = """
+            [
+              "дюна",
+              [
+                [
+                  {"id": 1001, "title": "Фильм Первый", "year": 2021, "rating": 8.1, "entityType": "MOVIE"},
+                  {"id": 1002, "title": "Фильм Второй", "year": 2024, "rating": 8.6, "entityType": "MOVIE"}
+                ]
+              ]
+            ]
+        """.trimIndent()
+
+        val results = repository.parseSuggestResponse(nestedJson)
+        assertEquals(2, results.size)
+        assertEquals("1001", results[0].kpId)
+        assertEquals("1002", results[1].kpId)
+    }
+
+    @Test
+    fun directStubDoesNotPoisonRealSuggestMetadata() {
+        val stub = repository.parseDirectMediaInput("https://www.kinopoisk.ru/series/777888/")
+        assertNotNull(stub)
+        assertEquals(MediaType.SERIES, stub!!.mediaType)
+
+        val v2Json = """
+            {
+              "suggest": {
+                "top": {
+                  "movies": [
+                    {
+                      "movie": {
+                        "__typename": "TvSeries",
+                        "id": 777888,
+                        "title": {"russian": "Настоящее Название", "original": "Real Title"},
+                        "rating": {"kinopoisk": {"value": 8.4}},
+                        "releaseYears": [{"start": 2023}]
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+        """.trimIndent()
+
+        val parsed = repository.parseSuggestV2Response(v2Json)
+        assertEquals(1, parsed.size)
+        assertEquals("Настоящее Название", parsed[0].title)
+        assertEquals(2023, parsed[0].year)
+        assertEquals(8.4, parsed[0].ratingKp, 0.01)
+    }
 }

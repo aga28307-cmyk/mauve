@@ -41,27 +41,31 @@ mkdir -p "$SCRIPT_DIR/packages"
 rm -f "$SCRIPT_DIR/packages/"*.deb
 cp -f "$DEB_FILE" "$SCRIPT_DIR/packages/"
 
-echo "==> Generating local Cydia repo..."
+PKG_VERSION="$(sed -n 's/^Version:[[:space:]]*//p' control | head -n 1)"
+
+echo "==> Generating Cydia repo (version $PKG_VERSION)..."
 REPO_STAGE="$BUILD_DIR/repo_stage"
 rm -rf "$REPO_STAGE"
-mkdir -p "$REPO_STAGE"
-cp -f "$DEB_FILE" "$REPO_STAGE/"
+mkdir -p "$REPO_STAGE/debs" "$REPO_STAGE/depictions"
+cp -f "$DEB_FILE" "$REPO_STAGE/debs/"
 cp -f "$BUILD_DIR/Resources/Icon-76@2x.png" "$REPO_STAGE/CydiaIcon.png"
+cp -f "$BUILD_DIR/cydia/index.html" "$REPO_STAGE/index.html"
+sed "s/__VERSION__/$PKG_VERSION/g" "$BUILD_DIR/cydia/depictions/com.alex.mauve.html" > "$REPO_STAGE/depictions/com.alex.mauve.html"
 
 (
   cd "$REPO_STAGE"
-  dpkg-scanpackages -m . /dev/null > Packages
+  dpkg-scanpackages -m debs /dev/null > Packages
   bzip2 -kf Packages
-  gzip -kf Packages
-  cat > Release <<'EOF'
-Origin: Mauve Local
-Label: Mauve Local
+  gzip -n -kf Packages
+  cat > Release <<EOF
+Origin: Mauve
+Label: Mauve
 Suite: stable
-Version: 1.0
+Version: $PKG_VERSION
 Codename: ios
 Architectures: iphoneos-arm
 Components: main
-Description: Локальный репозиторий Mauve
+Description: Mauve Cinema для iPad (iOS 9) — установка и обновления
 EOF
 )
 

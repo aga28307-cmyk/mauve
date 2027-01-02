@@ -44,6 +44,7 @@ import com.example.kinopoisk.domain.WishlistTextParser
 import com.example.kinopoisk.ui.theme.AppAccentColor
 import com.example.kinopoisk.ui.theme.AppBackgroundTint
 import com.example.kinopoisk.ui.theme.AppThemePreset
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -116,11 +117,13 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
     val uiState: StateFlow<KinopoiskUiState> = _uiState.asStateFlow()
 
     private var onlineSearchJob: Job? = null
+    private var updateCheckJob: Job? = null
     private var updateDownloadJob: Job? = null
     private var liveRecommendationsJob: Job? = null
     private var lastLiveRecSeedSignature: String = ""
     private val searchingWishlistIds = MutableStateFlow<Set<String>>(emptySet())
     private var lastPersistedProgressSeconds: MutableMap<String, Long> = mutableMapOf()
+    private val restartIgnoreUntilMs: MutableMap<String, Long> = mutableMapOf()
 
     init {
         observeSyncAndLocalDatabase()
@@ -350,11 +353,19 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun checkForAppUpdates(silent: Boolean = false) {
-        viewModelScope.launch {
-            val current = _uiState.value.appUpdate
-            if (current.status == AppUpdateStatus.DOWNLOADING || current.status == AppUpdateStatus.CHECKING) {
-                return@launch
-            }
+        val current = _uiState.value.appUpdate
+        if (current.status == AppUpdateStatus.DOWNLOADING ||
+            current.status == AppUpdateStatus.READY_TO_INSTALL
+        ) {
+            return
+        }
+        if (updateCheckJob?.isActive == true) {
+            if (silent) return
+            updateCheckJob?.cancel()
+        }
+
+        updateCheckJob = viewModelScope.launch {
+            val snapshot = _uiState.value.appUpdate
             if (!silent) {
                 _uiState.update {
                     it.copy(
@@ -368,15 +379,20 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
             }
 
             val result = appUpdateService.checkForUpdates(
-                currentVersionName = current.currentVersionName,
-                currentVersionCode = current.currentVersionCode,
-                sourceType = current.sourceType,
-                githubRepo = current.githubRepo,
-                customManifestUrl = current.customManifestUrl
+                currentVersionName = snapshot.currentVersionName,
+                currentVersionCode = snapshot.currentVersionCode,
+                sourceType = snapshot.sourceType,
+                githubRepo = snapshot.githubRepo,
+                customManifestUrl = snapshot.customManifestUrl
             )
             val now = System.currentTimeMillis()
             _uiState.update { state ->
                 val upd = state.appUpdate
+                if (upd.status == AppUpdateStatus.DOWNLOADING ||
+                    upd.status == AppUpdateStatus.READY_TO_INSTALL
+                ) {
+                    return@update state
+                }
                 val next = when (result) {
                     is UpdateCheckResult.UpdateAvailable -> {
                         val shouldPrompt = silent &&
@@ -628,165 +644,198 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun registerAccount(email: String, password: String, displayName: String) {
+        if (_uiState.value.isAuthBusy) return
         viewModelScope.launch {
             _uiState.update {
                 it.copy(isAuthBusy = true, authErrorMessage = null, authSuccessMessage = null)
             }
-            val result = syncRepository.register(
-                email = email,
-                password = password,
-                displayName = displayName,
-                migrateGuestData = true
-            )
-            result.onSuccess {
-                _uiState.update {
-                    it.copy(
-                        isAuthBusy = false,
-                        authSuccessMessage = "Аккаунт создан. Локальные данные синхронизируются с облаком."
-                    )
+            try {
+                val result = syncRepository.register(
+                    email = email,
+                    password = password,
+                    displayName = displayName,
+                    migrateGuestData = true
+                )
+                result.onSuccess {
+                    _uiState.update {
+                        it.copy(
+                            authSuccessMessage = "Аккаунт создан. Локальные данные синхронизируются с облаком."
+                        )
+                    }
+                }.onFailure { err ->
+                    _uiState.update {
+                        it.copy(authErrorMessage = err.message ?: "Не удалось создать аккаунт.")
+                    }
                 }
-            }.onFailure { err ->
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
                 _uiState.update {
-                    it.copy(
-                        isAuthBusy = false,
-                        authErrorMessage = err.message ?: "Не удалось создать аккаунт."
-                    )
+                    it.copy(authErrorMessage = e.message ?: "Не удалось создать аккаунт.")
                 }
+            } finally {
+                _uiState.update { it.copy(isAuthBusy = false) }
             }
         }
     }
 
     fun signInAccount(email: String, password: String) {
+        if (_uiState.value.isAuthBusy) return
         viewModelScope.launch {
             _uiState.update {
                 it.copy(isAuthBusy = true, authErrorMessage = null, authSuccessMessage = null)
             }
-            val result = syncRepository.signIn(
-                email = email,
-                password = password,
-                migrateGuestData = true
-            )
-            result.onSuccess {
-                _uiState.update {
-                    it.copy(
-                        isAuthBusy = false,
-                        authSuccessMessage = "Вход выполнен. Данные синхронизированы."
-                    )
+            try {
+                val result = syncRepository.signIn(
+                    email = email,
+                    password = password,
+                    migrateGuestData = true
+                )
+                result.onSuccess {
+                    _uiState.update {
+                        it.copy(authSuccessMessage = "Вход выполнен. Данные синхронизированы.")
+                    }
+                }.onFailure { err ->
+                    _uiState.update {
+                        it.copy(authErrorMessage = err.message ?: "Не удалось войти в аккаунт.")
+                    }
                 }
-            }.onFailure { err ->
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
                 _uiState.update {
-                    it.copy(
-                        isAuthBusy = false,
-                        authErrorMessage = err.message ?: "Не удалось войти в аккаунт."
-                    )
+                    it.copy(authErrorMessage = e.message ?: "Не удалось войти в аккаунт.")
                 }
+            } finally {
+                _uiState.update { it.copy(isAuthBusy = false) }
             }
         }
     }
 
     fun signInWithGoogle(activityContext: Context) {
+        if (_uiState.value.isAuthBusy) return
         viewModelScope.launch {
             _uiState.update {
                 it.copy(isAuthBusy = true, authErrorMessage = null, authSuccessMessage = null)
             }
-            val tokenResult = GoogleSignInHelper.requestGoogleIdToken(activityContext)
-            val idToken = tokenResult.getOrElse { err ->
-                if (err is GoogleSignInCancelledException) {
-                    _uiState.update { it.copy(isAuthBusy = false) }
-                } else {
+            try {
+                val tokenResult = GoogleSignInHelper.requestGoogleIdToken(activityContext)
+                val idToken = tokenResult.getOrElse { err ->
+                    if (err !is GoogleSignInCancelledException) {
+                        _uiState.update {
+                            it.copy(
+                                authErrorMessage = err.message ?: "Не удалось выполнить вход через Google."
+                            )
+                        }
+                    }
+                    return@launch
+                }
+
+                val authResult = syncRepository.signInWithGoogleIdToken(
+                    idToken = idToken,
+                    migrateGuestData = true
+                )
+                authResult.onSuccess {
                     _uiState.update {
-                        it.copy(
-                            isAuthBusy = false,
-                            authErrorMessage = err.message ?: "Не удалось выполнить вход через Google."
-                        )
+                        it.copy(authSuccessMessage = "Вход через Google выполнен. Данные синхронизированы.")
+                    }
+                }.onFailure { err ->
+                    _uiState.update {
+                        it.copy(authErrorMessage = err.message ?: "Ошибка авторизации Google в Firebase.")
                     }
                 }
-                return@launch
-            }
-
-            val authResult = syncRepository.signInWithGoogleIdToken(
-                idToken = idToken,
-                migrateGuestData = true
-            )
-            authResult.onSuccess {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
                 _uiState.update {
-                    it.copy(
-                        isAuthBusy = false,
-                        authSuccessMessage = "Вход через Google выполнен. Данные синхронизированы."
-                    )
+                    it.copy(authErrorMessage = e.message ?: "Ошибка авторизации Google в Firebase.")
                 }
-            }.onFailure { err ->
-                _uiState.update {
-                    it.copy(
-                        isAuthBusy = false,
-                        authErrorMessage = err.message ?: "Ошибка авторизации Google в Firebase."
-                    )
-                }
+            } finally {
+                _uiState.update { it.copy(isAuthBusy = false) }
             }
         }
     }
 
     fun signOutAccount() {
+        if (_uiState.value.isAuthBusy) return
         viewModelScope.launch {
             _uiState.update {
                 it.copy(isAuthBusy = true, authErrorMessage = null, authSuccessMessage = null)
             }
-            lastPersistedProgressSeconds.clear()
-            GoogleSignInHelper.clearCredentialState(getApplication())
-            syncRepository.signOut()
-            _uiState.update {
-                it.copy(
-                    isAuthBusy = false,
-                    authSuccessMessage = "Вы вышли из аккаунта. Включён локальный офлайн-режим."
-                )
+            try {
+                lastPersistedProgressSeconds.clear()
+                restartIgnoreUntilMs.clear()
+                GoogleSignInHelper.clearCredentialState(getApplication())
+                syncRepository.signOut()
+                _uiState.update {
+                    it.copy(authSuccessMessage = "Вы вышли из аккаунта. Включён локальный офлайн-режим.")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                _uiState.update {
+                    it.copy(authErrorMessage = e.message ?: "Не удалось выйти из аккаунта.")
+                }
+            } finally {
+                _uiState.update { it.copy(isAuthBusy = false) }
             }
         }
     }
 
     fun sendPasswordReset(email: String) {
+        if (_uiState.value.isAuthBusy) return
         viewModelScope.launch {
             _uiState.update {
                 it.copy(isAuthBusy = true, authErrorMessage = null, authSuccessMessage = null)
             }
-            val result = syncRepository.sendPasswordReset(email)
-            result.onSuccess {
-                _uiState.update {
-                    it.copy(
-                        isAuthBusy = false,
-                        authSuccessMessage = "Письмо для сброса пароля отправлено на ${email.trim()}."
-                    )
+            try {
+                val result = syncRepository.sendPasswordReset(email)
+                result.onSuccess {
+                    _uiState.update {
+                        it.copy(authSuccessMessage = "Письмо для сброса пароля отправлено на ${email.trim()}.")
+                    }
+                }.onFailure { err ->
+                    _uiState.update {
+                        it.copy(authErrorMessage = err.message ?: "Не удалось отправить письмо восстановления.")
+                    }
                 }
-            }.onFailure { err ->
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
                 _uiState.update {
-                    it.copy(
-                        isAuthBusy = false,
-                        authErrorMessage = err.message ?: "Не удалось отправить письмо восстановления."
-                    )
+                    it.copy(authErrorMessage = e.message ?: "Не удалось отправить письмо восстановления.")
                 }
+            } finally {
+                _uiState.update { it.copy(isAuthBusy = false) }
             }
         }
     }
 
     fun updateAccountDisplayName(name: String) {
+        if (_uiState.value.isAuthBusy) return
         viewModelScope.launch {
             _uiState.update {
                 it.copy(isAuthBusy = true, authErrorMessage = null, authSuccessMessage = null)
             }
-            val result = syncRepository.updateDisplayName(name)
-            result.onSuccess {
-                _uiState.update {
-                    it.copy(
-                        isAuthBusy = false,
-                        authSuccessMessage = "Имя профиля обновлено."
-                    )
+            try {
+                val result = syncRepository.updateDisplayName(name)
+                result.onSuccess {
+                    _uiState.update {
+                        it.copy(authSuccessMessage = "Имя профиля обновлено.")
+                    }
+                }.onFailure { err ->
+                    _uiState.update {
+                        it.copy(authErrorMessage = err.message ?: "Не удалось обновить имя.")
+                    }
                 }
-            }.onFailure { err ->
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
                 _uiState.update {
-                    it.copy(
-                        isAuthBusy = false,
-                        authErrorMessage = err.message ?: "Не удалось обновить имя."
-                    )
+                    it.copy(authErrorMessage = e.message ?: "Не удалось обновить имя.")
                 }
+            } finally {
+                _uiState.update { it.copy(isAuthBusy = false) }
             }
         }
     }
@@ -1202,15 +1251,33 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
     // Built-in Player, Mini-Player & Resume Progress
     // ========================
 
+    private fun flushActivePlaybackProgress(movie: CatalogMovie?, forceCloudPush: Boolean = true) {
+        if (movie == null) return
+        val currentProgress = _uiState.value.playbackProgressMap[movie.kpId] ?: return
+        if (currentProgress.positionSeconds < 5L) return
+        lastPersistedProgressSeconds[movie.kpId] = currentProgress.positionSeconds
+        viewModelScope.launch {
+            syncRepository.savePlaybackProgress(
+                kpId = movie.kpId,
+                positionSeconds = currentProgress.positionSeconds,
+                durationSeconds = currentProgress.durationSeconds,
+                forceCloudPush = forceCloudPush
+            )
+        }
+    }
+
     fun playMovie(movie: CatalogMovie, resumeImmediately: Boolean = false) {
         val state = _uiState.value
+        val isSameActive = state.activePlayerMovie?.kpId == movie.kpId
+        if (!isSameActive) {
+            flushActivePlaybackProgress(state.activePlayerMovie, forceCloudPush = true)
+        }
         val updatedRecent = buildList {
             add(movie)
             addAll(state.recentlyWatched.filterNot { it.kpId == movie.kpId })
         }.take(12)
 
         val savedProgress = state.playbackProgressMap[movie.kpId]
-        val isSameActive = state.activePlayerMovie?.kpId == movie.kpId
         val shouldPromptResume = !isSameActive && !resumeImmediately && (savedProgress?.canResume == true)
         val immediateSeek = if (resumeImmediately && savedProgress?.canResume == true) {
             savedProgress.positionSeconds
@@ -1242,18 +1309,7 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun minimizePlayer() {
-        val active = _uiState.value.activePlayerMovie
-        val currentProgress = active?.let { _uiState.value.playbackProgressMap[it.kpId] }
-        if (active != null && currentProgress != null && currentProgress.canResume) {
-            viewModelScope.launch {
-                syncRepository.savePlaybackProgress(
-                    kpId = active.kpId,
-                    positionSeconds = currentProgress.positionSeconds,
-                    durationSeconds = currentProgress.durationSeconds,
-                    forceCloudPush = true
-                )
-            }
-        }
+        flushActivePlaybackProgress(_uiState.value.activePlayerMovie, forceCloudPush = true)
         _uiState.update {
             it.copy(
                 isPlayerFullscreen = false,
@@ -1263,18 +1319,7 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun closePlayerWithoutMiniPlayer() {
-        val active = _uiState.value.activePlayerMovie
-        val currentProgress = active?.let { _uiState.value.playbackProgressMap[it.kpId] }
-        if (active != null && currentProgress != null && currentProgress.canResume) {
-            viewModelScope.launch {
-                syncRepository.savePlaybackProgress(
-                    kpId = active.kpId,
-                    positionSeconds = currentProgress.positionSeconds,
-                    durationSeconds = currentProgress.durationSeconds,
-                    forceCloudPush = true
-                )
-            }
-        }
+        flushActivePlaybackProgress(_uiState.value.activePlayerMovie, forceCloudPush = true)
         _uiState.update {
             it.copy(
                 isPlayerFullscreen = false,
@@ -1293,6 +1338,7 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun closeMiniPlayer() {
+        flushActivePlaybackProgress(_uiState.value.activePlayerMovie, forceCloudPush = true)
         _uiState.update {
             it.copy(
                 isMiniPlayerVisible = false,
@@ -1305,6 +1351,12 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun recordPlaybackProgress(kpId: String, positionSeconds: Long, durationSeconds: Long) {
         if (positionSeconds < 5L) return
+        val snapshot = _uiState.value
+        // Do not overwrite saved resume position while prompt is open or pending seek hasn't settled
+        if (snapshot.pendingResumeMovieId == kpId) return
+        if (snapshot.pendingSeekSeconds != null && snapshot.activePlayerMovie?.kpId == kpId) return
+        val ignoreUntil = restartIgnoreUntilMs[kpId] ?: 0L
+        if (System.currentTimeMillis() < ignoreUntil && positionSeconds > 20L) return
 
         // Auto-mark watched if user reached >= 95% of known movie duration
         if (durationSeconds > 120L && positionSeconds.toFloat() / durationSeconds.toFloat() >= 0.95f) {
@@ -1313,7 +1365,7 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
 
-        val existing = _uiState.value.playbackProgressMap[kpId]
+        val existing = snapshot.playbackProgressMap[kpId]
         val safeDuration = if (durationSeconds > 0L) durationSeconds else existing?.durationSeconds ?: 0L
         val updatedEntry = PlaybackProgress(
             kpId = kpId,
@@ -1321,9 +1373,7 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
             durationSeconds = safeDuration,
             updatedAtEpochMs = System.currentTimeMillis()
         )
-        val updatedMap = _uiState.value.playbackProgressMap + (kpId to updatedEntry)
-
-        _uiState.update { it.copy(playbackProgressMap = updatedMap) }
+        _uiState.update { it.copy(playbackProgressMap = it.playbackProgressMap + (kpId to updatedEntry)) }
 
         val lastSaved = lastPersistedProgressSeconds[kpId] ?: -100L
         if (abs(positionSeconds - lastSaved) >= 8L) {
@@ -1350,11 +1400,11 @@ class KinopoiskViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun startMovieFromBeginning(kpId: String) {
-        val updatedMap = _uiState.value.playbackProgressMap - kpId
+        restartIgnoreUntilMs[kpId] = System.currentTimeMillis() + 3500L
         lastPersistedProgressSeconds.remove(kpId)
         _uiState.update {
             it.copy(
-                playbackProgressMap = updatedMap,
+                playbackProgressMap = it.playbackProgressMap - kpId,
                 pendingResumeMovieId = null,
                 pendingSeekSeconds = 0L
             )

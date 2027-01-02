@@ -46,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -681,8 +682,25 @@ fun MauveTelegramSwipeRow(
 
     val initialOffsetPx = if (initialRevealTrailing && drawerWidthPx > 0f) -drawerWidthPx else 0f
     val offsetX = remember(itemKey) { Animatable(initialOffsetPx) }
-    var leadingHapticFired by remember { mutableStateOf(false) }
-    var deepHapticFired by remember { mutableStateOf(false) }
+    var leadingHapticFired by remember(itemKey) { mutableStateOf(false) }
+    var deepHapticFired by remember(itemKey) { mutableStateOf(false) }
+
+    val latestLeadingAction by rememberUpdatedState(leadingAction)
+    val latestTrailingActions by rememberUpdatedState(trailingActions)
+    val latestEnableFullSwipe by rememberUpdatedState(enableFullSwipeTrailing)
+    val latestGroupState by rememberUpdatedState(groupState)
+    val latestItemKey by rememberUpdatedState(itemKey)
+    val latestDrawerWidthPx by rememberUpdatedState(drawerWidthPx)
+    val latestLeadingTriggerPx by rememberUpdatedState(leadingTriggerPx)
+    val latestLeadingMaxPx by rememberUpdatedState(leadingMaxPx)
+    val latestDeepSwipeTriggerPx by rememberUpdatedState(deepSwipeTriggerPx)
+    val latestTrailingMaxPx by rememberUpdatedState(trailingMaxPx)
+
+    LaunchedEffect(drawerWidthPx) {
+        if (offsetX.value < -drawerWidthPx && !offsetX.isRunning) {
+            offsetX.snapTo(-drawerWidthPx)
+        }
+    }
 
     LaunchedEffect(groupState?.openItemKey) {
         if (groupState != null && groupState.openItemKey != itemKey && offsetX.value != 0f) {
@@ -694,8 +712,9 @@ fun MauveTelegramSwipeRow(
     }
 
     fun closeRow() {
-        if (groupState?.openItemKey == itemKey) {
-            groupState.openItemKey = null
+        val gs = latestGroupState
+        if (gs?.openItemKey == latestItemKey) {
+            gs.openItemKey = null
         }
         scope.launch {
             offsetX.animateTo(
@@ -706,47 +725,57 @@ fun MauveTelegramSwipeRow(
     }
 
     val draggableState = rememberDraggableState { delta ->
-        if (groupState != null && groupState.openItemKey != itemKey && abs(delta) > 0.5f) {
-            groupState.openItemKey = itemKey
+        val gs = latestGroupState
+        val key = latestItemKey
+        val lead = latestLeadingAction
+        val trail = latestTrailingActions
+        val leadTrigger = latestLeadingTriggerPx
+        val leadMax = latestLeadingMaxPx
+        val deepTrigger = latestDeepSwipeTriggerPx
+        val trailMax = latestTrailingMaxPx
+        val fullSwipe = latestEnableFullSwipe
+
+        if (gs != null && gs.openItemKey != key && abs(delta) > 0.5f) {
+            gs.openItemKey = key
         }
         val proposed = offsetX.value + delta
         val clamped = when {
             proposed > 0f -> {
-                if (leadingAction == null) {
+                if (lead == null) {
                     0f
-                } else if (proposed > leadingTriggerPx) {
-                    (leadingTriggerPx + (proposed - leadingTriggerPx) * 0.42f)
-                        .coerceAtMost(leadingMaxPx)
+                } else if (proposed > leadTrigger) {
+                    (leadTrigger + (proposed - leadTrigger) * 0.42f)
+                        .coerceAtMost(leadMax)
                 } else {
                     proposed
                 }
             }
 
             proposed < 0f -> {
-                if (trailingActions.isEmpty()) {
+                if (trail.isEmpty()) {
                     0f
                 } else {
-                    proposed.coerceAtLeast(-trailingMaxPx)
+                    proposed.coerceAtLeast(-trailMax)
                 }
             }
 
             else -> 0f
         }
 
-        if (leadingAction != null) {
-            if (clamped >= leadingTriggerPx && !leadingHapticFired) {
+        if (lead != null) {
+            if (clamped >= leadTrigger && !leadingHapticFired) {
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 leadingHapticFired = true
-            } else if (clamped < leadingTriggerPx * 0.85f) {
+            } else if (clamped < leadTrigger * 0.85f) {
                 leadingHapticFired = false
             }
         }
 
-        if (enableFullSwipeTrailing && trailingActions.isNotEmpty()) {
-            if (clamped <= -deepSwipeTriggerPx && !deepHapticFired) {
+        if (fullSwipe && trail.isNotEmpty()) {
+            if (clamped <= -deepTrigger && !deepHapticFired) {
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                 deepHapticFired = true
-            } else if (clamped > -deepSwipeTriggerPx * 0.88f) {
+            } else if (clamped > -deepTrigger * 0.88f) {
                 deepHapticFired = false
             }
         }
@@ -929,46 +958,62 @@ fun MauveTelegramSwipeRow(
                         leadingHapticFired = false
                         deepHapticFired = false
                         val value = offsetX.value
-                        scope.launch {
-                            when {
-                                leadingAction != null &&
-                                    (value >= leadingTriggerPx || (value > 22f && velocity > 900f)) -> {
-                                    leadingAction.onClick()
-                                    if (groupState?.openItemKey == itemKey) {
-                                        groupState.openItemKey = null
-                                    }
+                        val lead = latestLeadingAction
+                        val trail = latestTrailingActions
+                        val fullSwipe = latestEnableFullSwipe
+                        val gs = latestGroupState
+                        val key = latestItemKey
+                        val leadTrigger = latestLeadingTriggerPx
+                        val deepTrigger = latestDeepSwipeTriggerPx
+                        val drawerW = latestDrawerWidthPx
+
+                        when {
+                            lead != null &&
+                                (value >= leadTrigger || (value > 22f && velocity > 900f)) -> {
+                                lead.onClick()
+                                if (gs?.openItemKey == key) {
+                                    gs.openItemKey = null
+                                }
+                                scope.launch {
                                     offsetX.animateTo(
                                         0f,
                                         animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f)
                                     )
                                 }
+                            }
 
-                                enableFullSwipeTrailing &&
-                                    trailingActions.isNotEmpty() &&
-                                    value <= -deepSwipeTriggerPx -> {
-                                    if (groupState?.openItemKey == itemKey) {
-                                        groupState.openItemKey = null
-                                    }
+                            fullSwipe &&
+                                trail.isNotEmpty() &&
+                                value <= -deepTrigger -> {
+                                // Trigger immediately before animation so list recomposition/disposal never drops it
+                                if (gs?.openItemKey == key) {
+                                    gs.openItemKey = null
+                                }
+                                trail.last().onClick()
+                                scope.launch {
                                     offsetX.animateTo(
                                         0f,
                                         animationSpec = spring(dampingRatio = 0.82f, stiffness = 460f)
                                     )
-                                    trailingActions.last().onClick()
                                 }
+                            }
 
-                                trailingActions.isNotEmpty() &&
-                                    (value <= -(drawerWidthPx * 0.36f) || (value < -16f && velocity < -650f)) -> {
-                                    groupState?.openItemKey = itemKey
+                            trail.isNotEmpty() &&
+                                (value <= -(drawerW * 0.36f) || (value < -16f && velocity < -650f)) -> {
+                                gs?.openItemKey = key
+                                scope.launch {
                                     offsetX.animateTo(
-                                        -drawerWidthPx,
+                                        -drawerW,
                                         animationSpec = spring(dampingRatio = 0.80f, stiffness = 460f)
                                     )
                                 }
+                            }
 
-                                else -> {
-                                    if (groupState?.openItemKey == itemKey) {
-                                        groupState.openItemKey = null
-                                    }
+                            else -> {
+                                if (gs?.openItemKey == key) {
+                                    gs.openItemKey = null
+                                }
+                                scope.launch {
                                     offsetX.animateTo(
                                         0f,
                                         animationSpec = spring(dampingRatio = 0.82f, stiffness = 460f)

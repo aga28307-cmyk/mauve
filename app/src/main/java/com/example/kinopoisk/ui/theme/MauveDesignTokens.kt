@@ -34,12 +34,15 @@ object MauveTokens {
     // Typography Hierarchy (SF Pro Tinted)
     val TextPrimary = Color(0xFFF2E9EE)
     val TextSecondary = Color(0xFF9C8490)
-    val TextMuted = Color(0xFF6E5A64)
+    val TextMuted = Color(0xFF8E7884)
 
     // Subdued Semantic Tones (zero neon)
     val StatusPositive = Color(0xFFA7BFA8)
     val StatusWarm = Color(0xFFD2BA9E)
     val StatusNegative = Color(0xFFD08C99)
+    val StatusPositiveLight = Color(0xFF2E6E49)
+    val StatusWarmLight = Color(0xFF8C5A1E)
+    val StatusNegativeLight = Color(0xFFA8384E)
 
     // Radii
     val RadiusCard = 16.dp

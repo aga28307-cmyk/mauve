@@ -1,22 +1,22 @@
 {
-  "publishedAt": "2026-12-30",
-  "releaseNotes": "Этап 1 исправлений по итогам 50-агентного аудита: закрыты все 17 критических и ключевые высокоприоритетные баги на Android, Windows PC и iPad (iOS 9) — безопасность автообновлений (SHA-256, HTTPS, фикс Command Injection и самоубийства инсталлятора), потокобезопасная синхронизация Room/Firestore (паритет doubleValue/Long, защита от потери правок), стабильность списков, OCR и Gemini 2.5, фиксы CSS/CSP и OOM/NSNull на iOS 9.",
+  "publishedAt": "2027-01-02",
+  "releaseNotes": "Этап 2 исправлений по итогам 50-агентного аудита (32 высокоприоритетных бага на Android) + публичный онлайн-репозиторий Cydia для iPad (iOS 9) с .deb пакетом v1.4.2.",
   "mandatory": false,
   "android": {
-    "versionName": "1.4.1",
-    "versionCode": 17,
-    "downloadUrl": "https://github.com/aga28307-cmyk/mauve/releases/download/v1.4.1/mauve-1.4.1-release.apk",
-    "fileSizeBytes": 8499964,
-    "sha256": "ef1c63779c822031df68e68e7e57b1832570b947a4d212bbf931829360c3a1aa",
-    "releaseNotes": "Исправлены критические баги синхронизации Room/Firestore и смены аккаунтов, краш дублирующегося ключа в Избранном, виртуализация списков, парсинг ошибок OCR и адаптивное сжатие <1 МБ, x-goog-api-key и thought-фильтр Gemini 2.5, Network Security Config, правила R8 для Navigation 3 и опциональная release-подпись.",
+    "versionName": "1.4.2",
+    "versionCode": 18,
+    "downloadUrl": "https://github.com/aga28307-cmyk/mauve/releases/download/v1.4.2/mauve-1.4.2-release.apk",
+    "fileSizeBytes": 8270718,
+    "sha256": "f2cfbd08dd7286e1a4462d3c12b13fd03f489a1687a888cca7d99972c1475e31",
+    "releaseNotes": "Удалены неиспользуемые зависимости CameraX/Location, добавлены проверки API в MainActivity, исправлены кэш и числовые названия в поиске, CancellationException в Auth/Updater, SHA-256 и Content-Length проверка APK, надёжная перемотка и выбор дорожки в плеере, защита от потери прогресса и гонок авторизации, IME-отступы и блокировка свайпа в шторках, фикс SwipeRow, семантические цвета и контрастность тем.",
     "mandatory": false
   },
   "windows": {
-    "versionName": "1.4.1",
-    "downloadUrl": "https://github.com/aga28307-cmyk/mauve/releases/download/v1.4.1/Mauve-Setup-1.4.1.exe",
-    "fileSizeBytes": 30060595,
-    "sha256": "a8f3e9c48ce9a5c8cbcb66dc381e238c7ae45981bcf0e895e2086d3d2bed0502",
-    "releaseNotes": "Исправлено самоубийство инсталлятора при обновлении (убран /T), добавлены SHA-256/размер/HTTPS проверки апдейтера, устранён Command Injection при открытии ссылок, исправлен паритет doubleValue в Firestore, добавлены восстановление WebView2, CSP, фикс CSS и адаптивный макет.",
+    "versionName": "1.4.2",
+    "downloadUrl": "https://github.com/aga28307-cmyk/mauve/releases/download/v1.4.2/Mauve-Setup-1.4.2.exe",
+    "fileSizeBytes": 30065212,
+    "sha256": "6bc29cc97b645b49b74f36925fc3d4b20dd13fa075acf03da673be1f3ea1e8a5",
+    "releaseNotes": "Синхронизация версии v1.4.2 с Android и iPad (репозиторий Cydia для iOS 9).",
     "mandatory": false
   }
 }

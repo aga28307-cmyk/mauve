@@ -126,7 +126,7 @@ class KinopoiskUrlInterceptor(
 
         private val ALLOWED_SCHEMES = setOf("http", "https", "about", "blob", "data")
         private val MEDIA_PATH_REGEX = Regex(
-            pattern = "/(film|series)(?:/(\\d+))?(?:/|$)",
+            pattern = "/(film|series)/(\\d+)(?:/|$)",
             option = RegexOption.IGNORE_CASE,
         )
     }

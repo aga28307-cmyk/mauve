@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -34,6 +35,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -154,14 +156,24 @@ fun AppUpdateBottomSheet(
     onDismiss: () -> Unit
 ) {
     val colors = CinemaTheme.colors
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val isDismissLocked = updateState.status == AppUpdateStatus.DOWNLOADING ||
+        (updateState.availableRelease?.isMandatory == true && updateState.status in setOf(
+            AppUpdateStatus.AVAILABLE,
+            AppUpdateStatus.DOWNLOADING,
+            AppUpdateStatus.READY_TO_INSTALL,
+            AppUpdateStatus.NEEDS_PERMISSION
+        ))
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != SheetValue.Hidden || !isDismissLocked }
+    )
 
     var showSourceSettings by remember { mutableStateOf(false) }
     var githubDraft by remember(updateState.githubRepo) { mutableStateOf(updateState.githubRepo) }
     var customUrlDraft by remember(updateState.customManifestUrl) { mutableStateOf(updateState.customManifestUrl) }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isDismissLocked) onDismiss() },
         sheetState = sheetState,
         containerColor = colors.canvas,
         contentColor = colors.textPrimary,
@@ -171,6 +183,7 @@ fun AppUpdateBottomSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = MauveTokens.ScreenHorizontalPadding, vertical = 6.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)

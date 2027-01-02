@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -37,6 +38,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -102,11 +104,15 @@ fun AccountAuthBottomSheet(
     onClearMessages: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val canDismiss = !isBusy && syncState.mode != SyncStatusMode.SYNCING
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = true,
+        confirmValueChange = { it != SheetValue.Hidden || canDismiss }
+    )
     val colors = CinemaTheme.colors
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (canDismiss) onDismiss() },
         sheetState = sheetState,
         containerColor = colors.glassStrongFill,
         contentColor = colors.textPrimary,
@@ -134,6 +140,7 @@ fun AccountAuthBottomSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = MauveTokens.ScreenHorizontalPadding, vertical = 8.dp)
         )
     }
@@ -549,13 +556,15 @@ private fun SignedInAccountSection(
         }
     }
 
+    val actionsEnabled = !isBusy && syncState.mode != SyncStatusMode.SYNCING
+
     TelegramGroupedSection(title = "Облачная синхронизация") {
         TelegramSettingsRow(
             icon = syncIcon,
             title = syncStatusTitle,
             subtitle = syncSubtitle,
             highlighted = syncState.mode == SyncStatusMode.SYNCED,
-            onClick = onSyncNow,
+            onClick = { if (actionsEnabled) onSyncNow() },
             showDivider = true
         )
         Box(
@@ -566,6 +575,7 @@ private fun SignedInAccountSection(
             MauveSecondaryButton(
                 text = if (syncState.mode == SyncStatusMode.SYNCING) "Синхронизация…" else "Синхронизировать сейчас",
                 leadingIcon = Icons.Rounded.Sync,
+                enabled = actionsEnabled,
                 onClick = onSyncNow,
                 modifier = Modifier.fillMaxWidth()
             )
@@ -584,6 +594,7 @@ private fun SignedInAccountSection(
                     value = draftName,
                     onValueChange = { draftName = it },
                     label = { Text("Имя профиля") },
+                    enabled = actionsEnabled,
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
@@ -591,11 +602,13 @@ private fun SignedInAccountSection(
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     MauveSecondaryButton(
                         text = "Отмена",
+                        enabled = actionsEnabled,
                         onClick = { isEditingName = false },
                         modifier = Modifier.weight(1f)
                     )
                     MauvePrimaryButton(
                         text = "Сохранить",
+                        enabled = actionsEnabled && draftName.trim().isNotEmpty(),
                         onClick = {
                             onUpdateDisplayName(draftName)
                             isEditingName = false
@@ -630,14 +643,14 @@ private fun SignedInAccountSection(
         TelegramSettingsRow(
             icon = Icons.Rounded.Edit,
             title = "Изменить имя профиля",
-            onClick = { isEditingName = !isEditingName },
+            onClick = { if (actionsEnabled) isEditingName = !isEditingName },
             showDivider = true
         )
         TelegramSettingsRow(
             icon = Icons.Rounded.SwitchAccount,
             title = "Сменить аккаунт",
             subtitle = "Выйти и войти под другим email",
-            onClick = onSignOut,
+            onClick = { if (actionsEnabled) onSignOut() },
             showDivider = true
         )
         TelegramSettingsRow(
@@ -645,7 +658,7 @@ private fun SignedInAccountSection(
             title = "Выйти из аккаунта",
             subtitle = "Вернуться в офлайн-режим",
             iconTint = colors.danger,
-            onClick = onSignOut
+            onClick = { if (actionsEnabled) onSignOut() }
         )
     }
 

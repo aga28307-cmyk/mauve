@@ -193,6 +193,7 @@ fun KinopoiskApp(
         fun navigateToTopLevel(destination: NavKey) {
             if (backStack.lastOrNull() is PlayerDestination) {
                 viewModel.minimizePlayer()
+                backStack.removeLastOrNull()
             }
             if (backStack.lastOrNull() == destination) return
             when (destination) {
@@ -265,19 +266,7 @@ fun KinopoiskApp(
             onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
         }
 
-        BackHandler(enabled = drawerState.isOpen) {
-            closeDrawer()
-        }
-
-        BackHandler(enabled = activeDestination is PlayerDestination && !drawerState.isOpen) {
-            if (uiState.isPlayerFullscreen) {
-                viewModel.setPlayerFullscreen(false)
-            } else {
-                // Back swipe exits player cleanly without popping up floating mini-player
-                closeCurrentPlayer()
-            }
-        }
-
+        // LIFO BackHandler order: drawer and fullscreen handlers are registered inside/after NavDisplay
         val shellContent: @Composable () -> Unit = {
             KinopoiskShell(
                 uiState = uiState,
@@ -318,7 +307,11 @@ fun KinopoiskApp(
                         backStack = backStack,
                         onBack = {
                             if (backStack.lastOrNull() is PlayerDestination) {
-                                closeCurrentPlayer()
+                                if (uiState.isPlayerFullscreen) {
+                                    viewModel.setPlayerFullscreen(false)
+                                } else {
+                                    closeCurrentPlayer()
+                                }
                             } else if (backStack.size > 1) {
                                 backStack.removeLastOrNull()
                             }
@@ -439,6 +432,9 @@ fun KinopoiskApp(
                                 }
 
                                 is PlayerDestination -> NavEntry(key) {
+                                    BackHandler(enabled = uiState.isPlayerFullscreen) {
+                                        viewModel.setPlayerFullscreen(false)
+                                    }
                                     val movie = viewModel.resolveMovieById(key.kpId)
                                     val related = viewModel.getRelatedMovies(movie)
                                     val isFavorite = uiState.favoriteMovies.any { it.kpId == movie.kpId }
@@ -538,6 +534,9 @@ fun KinopoiskApp(
                                 viewModel.pickRandomUnwatchedMovie()?.let { openMovieInPlayer(it) }
                             }
                         )
+                        BackHandler(enabled = drawerState.isOpen) {
+                            closeDrawer()
+                        }
                     }
                 },
                 content = shellContent

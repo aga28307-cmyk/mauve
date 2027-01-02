@@ -391,9 +391,9 @@ fun resolveCinemaPalette(
             textPrimary = MauveTokens.TextPrimary,
             textSecondary = MauveTokens.TextSecondary,
             textMuted = MauveTokens.TextMuted,
-            success = accent,
-            warning = accent,
-            danger = accent
+            success = MauveTokens.StatusPositive,
+            warning = MauveTokens.StatusWarm,
+            danger = MauveTokens.StatusNegative
         )
 
         AppThemePreset.OBSIDIAN_GLASS -> CinemaPalette(
@@ -419,10 +419,10 @@ fun resolveCinemaPalette(
             onAccent = onAccent,
             textPrimary = Color(0xFFF3F3F6),
             textSecondary = Color(0xFF9A9AA6),
-            textMuted = Color(0xFF686874),
-            success = accent,
-            warning = accent,
-            danger = accent
+            textMuted = Color(0xFF8C8C9A),
+            success = MauveTokens.StatusPositive,
+            warning = MauveTokens.StatusWarm,
+            danger = MauveTokens.StatusNegative
         )
 
         AppThemePreset.TELEGRAM_NIGHT -> CinemaPalette(
@@ -448,10 +448,10 @@ fun resolveCinemaPalette(
             onAccent = onAccent,
             textPrimary = Color(0xFFEFF4FA),
             textSecondary = Color(0xFF8C9EB3),
-            textMuted = Color(0xFF5D6F84),
-            success = accent,
-            warning = accent,
-            danger = accent
+            textMuted = Color(0xFF8396AC),
+            success = MauveTokens.StatusPositive,
+            warning = MauveTokens.StatusWarm,
+            danger = MauveTokens.StatusNegative
         )
 
         AppThemePreset.AMOLED_PURE -> CinemaPalette(
@@ -477,10 +477,10 @@ fun resolveCinemaPalette(
             onAccent = onAccent,
             textPrimary = Color(0xFFF6F0F3),
             textSecondary = Color(0xFF9C8993),
-            textMuted = Color(0xFF6B5B63),
-            success = accent,
-            warning = accent,
-            danger = accent
+            textMuted = Color(0xFF8E7C85),
+            success = MauveTokens.StatusPositive,
+            warning = MauveTokens.StatusWarm,
+            danger = MauveTokens.StatusNegative
         )
 
         AppThemePreset.LIGHT_GLASS -> CinemaPalette(
@@ -506,10 +506,10 @@ fun resolveCinemaPalette(
             onAccent = onAccent,
             textPrimary = Color(0xFF191216),
             textSecondary = Color(0xFF685560),
-            textMuted = Color(0xFF94808B),
-            success = accent,
-            warning = accent,
-            danger = accent
+            textMuted = Color(0xFF6B5964),
+            success = MauveTokens.StatusPositiveLight,
+            warning = MauveTokens.StatusWarmLight,
+            danger = MauveTokens.StatusNegativeLight
         )
 
         // --- New Curated Editions ---
@@ -536,10 +536,10 @@ fun resolveCinemaPalette(
             onAccent = onAccent,
             textPrimary = Color(0xFFECF6F1),
             textSecondary = Color(0xFF8AA89C),
-            textMuted = Color(0xFF5A756A),
-            success = accent,
-            warning = accent,
-            danger = accent
+            textMuted = Color(0xFF809E92),
+            success = MauveTokens.StatusPositive,
+            warning = MauveTokens.StatusWarm,
+            danger = MauveTokens.StatusNegative
         )
 
         AppThemePreset.VELVET_PLUM -> CinemaPalette(
@@ -565,10 +565,10 @@ fun resolveCinemaPalette(
             onAccent = onAccent,
             textPrimary = Color(0xFFF8ECF1),
             textSecondary = Color(0xFFA98897),
-            textMuted = Color(0xFF745866),
-            success = accent,
-            warning = accent,
-            danger = accent
+            textMuted = Color(0xFF987A88),
+            success = MauveTokens.StatusPositive,
+            warning = MauveTokens.StatusWarm,
+            danger = MauveTokens.StatusNegative
         )
 
         AppThemePreset.COFFEE_ESPRESSO -> CinemaPalette(
@@ -594,10 +594,10 @@ fun resolveCinemaPalette(
             onAccent = onAccent,
             textPrimary = Color(0xFFF6EFE9),
             textSecondary = Color(0xFFA69385),
-            textMuted = Color(0xFF726256),
-            success = accent,
-            warning = accent,
-            danger = accent
+            textMuted = Color(0xFF968476),
+            success = MauveTokens.StatusPositive,
+            warning = MauveTokens.StatusWarm,
+            danger = MauveTokens.StatusNegative
         )
 
         AppThemePreset.NORDIC_FROST -> CinemaPalette(
@@ -623,10 +623,10 @@ fun resolveCinemaPalette(
             onAccent = onAccent,
             textPrimary = Color(0xFFEDF5FC),
             textSecondary = Color(0xFF88A0B8),
-            textMuted = Color(0xFF5A7085),
-            success = accent,
-            warning = accent,
-            danger = accent
+            textMuted = Color(0xFF829AB1),
+            success = MauveTokens.StatusPositive,
+            warning = MauveTokens.StatusWarm,
+            danger = MauveTokens.StatusNegative
         )
 
         AppThemePreset.WARM_PAPER -> CinemaPalette(
@@ -652,10 +652,10 @@ fun resolveCinemaPalette(
             onAccent = onAccent,
             textPrimary = Color(0xFF1F1912),
             textSecondary = Color(0xFF6B5D4D),
-            textMuted = Color(0xFF968775),
-            success = accent,
-            warning = accent,
-            danger = accent
+            textMuted = Color(0xFF6C5F4F),
+            success = MauveTokens.StatusPositiveLight,
+            warning = MauveTokens.StatusWarmLight,
+            danger = MauveTokens.StatusNegativeLight
         )
 
         AppThemePreset.ROSE_QUARTZ_LIGHT -> CinemaPalette(
@@ -681,10 +681,10 @@ fun resolveCinemaPalette(
             onAccent = onAccent,
             textPrimary = Color(0xFF21131A),
             textSecondary = Color(0xFF6F5160),
-            textMuted = Color(0xFF9C7E8D),
-            success = accent,
-            warning = accent,
-            danger = accent
+            textMuted = Color(0xFF6E5361),
+            success = MauveTokens.StatusPositiveLight,
+            warning = MauveTokens.StatusWarmLight,
+            danger = MauveTokens.StatusNegativeLight
         )
     }
 
@@ -724,10 +724,10 @@ fun resolveCinemaPalette(
             onAccent = onAccent,
             textPrimary = if (basePalette.isDark) basePalette.textPrimary else Color(0xFFF3EFF4),
             textSecondary = if (basePalette.isDark) basePalette.textSecondary else Color(0xFF9C93A1),
-            textMuted = if (basePalette.isDark) basePalette.textMuted else Color(0xFF6B6370),
-            success = accent,
-            warning = accent,
-            danger = accent
+            textMuted = if (basePalette.isDark) basePalette.textMuted else Color(0xFF8E8594),
+            success = MauveTokens.StatusPositive,
+            warning = MauveTokens.StatusWarm,
+            danger = MauveTokens.StatusNegative
         )
     } else {
         val secondaryBtn = lerp(customCanvas, customAmbient, 0.55f)
@@ -754,10 +754,10 @@ fun resolveCinemaPalette(
             onAccent = onAccent,
             textPrimary = if (!basePalette.isDark) basePalette.textPrimary else Color(0xFF1A1418),
             textSecondary = if (!basePalette.isDark) basePalette.textSecondary else Color(0xFF63565E),
-            textMuted = if (!basePalette.isDark) basePalette.textMuted else Color(0xFF8F8189),
-            success = accent,
-            warning = accent,
-            danger = accent
+            textMuted = if (!basePalette.isDark) basePalette.textMuted else Color(0xFF685A62),
+            success = MauveTokens.StatusPositiveLight,
+            warning = MauveTokens.StatusWarmLight,
+            danger = MauveTokens.StatusNegativeLight
         )
     }
 }

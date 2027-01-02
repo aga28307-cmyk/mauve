@@ -30,6 +30,7 @@ data class AppUpdateRelease(
     val publishedAt: String = "",
     val isMandatory: Boolean = false,
     val fileSizeBytes: Long = 0L,
+    val sha256: String = "",
     val sourceLabel: String = ""
 ) {
     val isDirectApk: Boolean

@@ -79,7 +79,8 @@ class AppUpdateServiceTest {
                 "downloadUrl": "https://cdn.example.com/mauve-1.5.0.apk",
                 "releaseNotes": "Большое обновление",
                 "mandatory": true,
-                "fileSizeBytes": 16000000
+                "fileSizeBytes": 16000000,
+                "sha256": "ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789"
               },
               "windows": {
                 "versionName": "1.5.0",
@@ -95,6 +96,10 @@ class AppUpdateServiceTest {
         assertTrue(release.isMandatory)
         assertTrue(release.isDirectApk)
         assertEquals("Большое обновление", release.releaseNotes)
+        assertEquals(
+            "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+            release.sha256
+        )
     }
 
     @Test

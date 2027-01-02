@@ -7,13 +7,17 @@ import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 sealed interface UpdateCheckResult {
@@ -182,32 +186,39 @@ class AppUpdateService(
         release: AppUpdateRelease,
         onProgress: (downloadedBytes: Long, totalBytes: Long, progress: Float) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
-        runCatching {
-            val url = release.downloadUrl.trim()
-            require(url.startsWith("https://") || url.startsWith("http://")) {
-                "Некорректная ссылка на APK"
+        val url = release.downloadUrl.trim()
+        if (!url.startsWith("https://")) {
+            return@withContext Result.failure(IllegalArgumentException("Скачивание APK разрешено только по HTTPS"))
+        }
+
+        val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
+        // Remove stale previous APKs to keep cache clean
+        updatesDir.listFiles()?.forEach { old ->
+            if (old.isFile && (old.name.endsWith(".apk") || old.name.endsWith(".tmp"))) {
+                old.delete()
             }
+        }
 
-            val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
-            // Remove stale previous APKs to keep cache clean
-            updatesDir.listFiles()?.forEach { old ->
-                if (old.isFile && (old.name.endsWith(".apk") || old.name.endsWith(".tmp"))) {
-                    old.delete()
-                }
+        val safeVer = SemanticVersionComparator.normalize(release.versionName)
+            .replace(Regex("[^0-9A-Za-z._-]"), "_")
+            .ifBlank { "latest" }
+        val tempFile = File(updatesDir, "mauve-$safeVer.apk.tmp")
+        val finalFile = File(updatesDir, "mauve-$safeVer.apk")
+
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", "MauveAndroid/${release.versionName}")
+            .build()
+
+        val call = httpClient.newCall(req)
+        val cancelHandle = currentCoroutineContext().job.invokeOnCompletion { cause ->
+            if (cause is CancellationException) {
+                call.cancel()
             }
+        }
 
-            val safeVer = SemanticVersionComparator.normalize(release.versionName)
-                .replace(Regex("[^0-9A-Za-z._-]"), "_")
-                .ifBlank { "latest" }
-            val tempFile = File(updatesDir, "mauve-$safeVer.apk.tmp")
-            val finalFile = File(updatesDir, "mauve-$safeVer.apk")
-
-            val req = Request.Builder()
-                .url(url)
-                .header("User-Agent", "MauveAndroid/${release.versionName}")
-                .build()
-
-            httpClient.newCall(req).execute().use { response ->
+        try {
+            val resultFile = call.execute().use { response ->
                 if (!response.isSuccessful) {
                     error("Ошибка загрузки APK (HTTP ${response.code})")
                 }
@@ -217,21 +228,23 @@ class AppUpdateService(
                     error("Ссылка ведёт на веб-страницу, а не напрямую на APK-файл")
                 }
 
-                val totalBytes = body.contentLength().takeIf { it > 0L } ?: release.fileSizeBytes
+                val expectedContentLength = body.contentLength().takeIf { it > 0L }
+                val totalBytes = expectedContentLength ?: release.fileSizeBytes
                 var downloaded = 0L
                 var lastReportMs = 0L
+                val digest = MessageDigest.getInstance("SHA-256")
 
                 body.byteStream().use { input ->
                     FileOutputStream(tempFile).use { output ->
                         val buffer = ByteArray(16 * 1024)
                         while (true) {
                             if (!isActive) {
-                                tempFile.delete()
-                                error("Загрузка отменена")
+                                throw CancellationException("Загрузка отменена")
                             }
                             val read = input.read(buffer)
                             if (read == -1) break
                             output.write(buffer, 0, read)
+                            digest.update(buffer, 0, read)
                             downloaded += read
 
                             val now = System.currentTimeMillis()
@@ -254,6 +267,20 @@ class AppUpdateService(
                     error("Скачанный файл повреждён или слишком мал")
                 }
 
+                if (expectedContentLength != null && downloaded != expectedContentLength) {
+                    tempFile.delete()
+                    error("Файл скачан не полностью ($downloaded из $expectedContentLength байт)")
+                }
+
+                val expectedSha = release.sha256.trim().lowercase()
+                if (expectedSha.length == 64) {
+                    val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+                    if (!actualSha.equals(expectedSha, ignoreCase = true)) {
+                        tempFile.delete()
+                        error("Ошибка проверки целостности APK (не совпадает SHA-256)")
+                    }
+                }
+
                 if (finalFile.exists()) finalFile.delete()
                 if (!tempFile.renameTo(finalFile)) {
                     tempFile.copyTo(finalFile, overwrite = true)
@@ -262,6 +289,15 @@ class AppUpdateService(
                 onProgress(downloaded, totalBytes.coerceAtLeast(downloaded), 1f)
                 finalFile
             }
+            Result.success(resultFile)
+        } catch (e: CancellationException) {
+            tempFile.delete()
+            throw e
+        } catch (e: Throwable) {
+            tempFile.delete()
+            Result.failure(e)
+        } finally {
+            cancelHandle.dispose()
         }
     }
 
@@ -300,7 +336,7 @@ class AppUpdateService(
 
     fun openReleasePageInBrowser(context: Context, url: String): Boolean {
         val clean = url.trim()
-        if (!clean.startsWith("https://") && !clean.startsWith("http://")) return false
+        if (!clean.startsWith("https://")) return false
         return runCatching {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(clean)).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -381,6 +417,11 @@ class AppUpdateService(
             ?: (root["mandatory"] as? Boolean)
             ?: false
         val fileSizeBytes = (androidNode["fileSizeBytes"] as? Number)?.toLong() ?: 0L
+        val sha256 = ((androidNode["sha256"] as? String) ?: "")
+            .trim()
+            .lowercase()
+            .takeIf { it.length == 64 && it.all { ch -> ch in '0'..'9' || ch in 'a'..'f' } }
+            .orEmpty()
 
         return AppUpdateRelease(
             versionName = versionName,
@@ -390,6 +431,7 @@ class AppUpdateService(
             publishedAt = publishedAt.take(10),
             isMandatory = isMandatory,
             fileSizeBytes = fileSizeBytes,
+            sha256 = sha256,
             sourceLabel = sourceLabel
         )
     }
@@ -426,6 +468,11 @@ class AppUpdateService(
             ?: (plain["mandatory"] as? Boolean)
             ?: false
         val size = (androidMap["fileSizeBytes"] as? Number)?.toLong() ?: 0L
+        val sha256 = ((androidMap["sha256"] as? String) ?: "")
+            .trim()
+            .lowercase()
+            .takeIf { it.length == 64 && it.all { ch -> ch in '0'..'9' || ch in 'a'..'f' } }
+            .orEmpty()
 
         return AppUpdateRelease(
             versionName = versionName,
@@ -435,6 +482,7 @@ class AppUpdateService(
             publishedAt = publishedAt.take(10),
             isMandatory = mandatory,
             fileSizeBytes = size,
+            sha256 = sha256,
             sourceLabel = "Firebase"
         )
     }
