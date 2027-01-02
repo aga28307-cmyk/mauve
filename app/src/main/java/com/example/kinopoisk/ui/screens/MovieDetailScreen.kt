@@ -100,6 +100,9 @@ fun MovieDetailScreen(
     userRating: Int? = null,
     savedProgress: PlaybackProgress?,
     isExpandedScreen: Boolean,
+    allCatalogMovies: List<CatalogMovie> = emptyList(),
+    watchedIds: Set<String> = emptySet(),
+    userRatings: Map<String, Int> = emptyMap(),
     onLoadDetails: () -> Unit,
     onBack: () -> Unit,
     onWatchNow: (resumeImmediately: Boolean) -> Unit,
@@ -109,6 +112,7 @@ fun MovieDetailScreen(
     onToggleWishlist: () -> Unit,
     onSetUserRating: (Int?) -> Unit = {},
     onSelectRelatedMovie: (CatalogMovie) -> Unit,
+    onSearchCastInCatalog: (String) -> Unit = {},
     onOpenAiSimilar: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -116,6 +120,7 @@ fun MovieDetailScreen(
     val context = LocalContext.current
     val scrollState = rememberScrollState()
     var synopsisExpanded by remember(movie.kpId) { mutableStateOf(false) }
+    var selectedCastMember by remember(movie.kpId) { mutableStateOf<MovieCastMember?>(null) }
 
     LaunchedEffect(movie.kpId) {
         scrollState.scrollTo(0)
@@ -545,7 +550,10 @@ fun MovieDetailScreen(
                                 key = { index, member -> "${movie.kpId}_cast_${index}_${member.name}" },
                                 contentType = { _, _ -> "cast_avatar" }
                             ) { _, member ->
-                                CastMemberAvatarItem(member = member)
+                                CastMemberAvatarItem(
+                                    member = member,
+                                    onClick = { selectedCastMember = member }
+                                )
                             }
                         }
                     } else {
@@ -645,6 +653,18 @@ fun MovieDetailScreen(
                 }
             }
         }
+
+        selectedCastMember?.let { member ->
+            CastFilmographyBottomSheet(
+                member = member,
+                allCatalogMovies = allCatalogMovies,
+                watchedIds = watchedIds,
+                userRatings = userRatings,
+                onSelectMovie = onSelectRelatedMovie,
+                onSearchInCatalog = onSearchCastInCatalog,
+                onDismiss = { selectedCastMember = null }
+            )
+        }
     }
 }
 
@@ -693,12 +713,19 @@ private fun DetailMetaPill(text: String) {
 }
 
 @Composable
-private fun CastMemberAvatarItem(member: MovieCastMember) {
+private fun CastMemberAvatarItem(
+    member: MovieCastMember,
+    onClick: () -> Unit = {}
+) {
     val colors = CinemaTheme.colors
     val context = LocalContext.current
 
     Column(
-        modifier = Modifier.width(76.dp),
+        modifier = Modifier
+            .width(76.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {

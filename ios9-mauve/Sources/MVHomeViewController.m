@@ -82,6 +82,38 @@ typedef NS_ENUM(NSInteger, MVHomeSectionKind) {
     [self.collectionView.collectionViewLayout invalidateLayout];
 }
 
+- (void)viewWillTransitionToSize:(CGSize)size withTransitionCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator {
+    [super viewWillTransitionToSize:size withTransitionCoordinator:coordinator];
+    __weak typeof(self) weakSelf = self;
+    [coordinator animateAlongsideTransition:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
+        (void)ctx;
+        [weakSelf.collectionView.collectionViewLayout invalidateLayout];
+    } completion:nil];
+}
+
+// Adaptive column grid for Landscape (5-6 cols), Portrait (4 cols), and Split View (2 cols) (#76)
+- (CGSize)collectionView:(UICollectionView *)collectionView
+                  layout:(UICollectionViewLayout *)collectionViewLayout
+  sizeForItemAtIndexPath:(NSIndexPath *)indexPath {
+    (void)indexPath;
+    UICollectionViewFlowLayout *flow = (UICollectionViewFlowLayout *)collectionViewLayout;
+    CGFloat totalW = CGRectGetWidth(collectionView.bounds);
+    if (totalW <= 0) totalW = CGRectGetWidth(self.view.bounds);
+    UIEdgeInsets inset = flow.sectionInset;
+    CGFloat spacing = flow.minimumInteritemSpacing;
+    NSInteger cols = 4;
+    if (totalW >= 1100.0) cols = 6;
+    else if (totalW >= 900.0) cols = 5;
+    else if (totalW >= 640.0) cols = 4;
+    else if (totalW >= 460.0) cols = 3;
+    else cols = 2;
+
+    CGFloat availW = MAX(120.0, totalW - inset.left - inset.right - spacing * (cols - 1));
+    CGFloat itemW = floor(availW / (CGFloat)cols);
+    CGFloat itemH = floor(itemW * 1.48) + 64.0;
+    return CGSizeMake(itemW, itemH);
+}
+
 - (void)reloadSections {
     self.continueItems = [[MVStore shared] continueWatchingList];
     self.favoriteItems = [[MVStore shared] favoritesList];

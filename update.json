@@ -1,22 +1,22 @@
 {
   "publishedAt": "2027-01-02",
-  "releaseNotes": "Релиз глубокой оптимизации производительности, памяти, кэширования и батареи на Android, Windows PC и iPad (iOS 9) — первый этап внедрения идей из 50-агентного аудита.",
+  "releaseNotes": "Умный поиск (QWERTY↔ЙЦУКЕН, опечатки, inline-фильтры), кликабельная фильмография актёров, Киновечер-рулетка, локальные «Итоги года» (Mauve Wrapped), Touch Lock и Таймер сна в плеере, командная палитра Ctrl+K на ПК, адаптивная сетка и память озвучки на сериал для iPad (iOS 9).",
   "mandatory": false,
   "android": {
-    "versionName": "1.5.0",
-    "versionCode": 20,
-    "downloadUrl": "https://github.com/aga28307-cmyk/mauve/releases/download/v1.5.0/mauve-1.5.0-release.apk",
-    "fileSizeBytes": 8352638,
-    "sha256": "1de02ac412221867d7dd031a231fa35e9626d10e5776bd6067174efec986a608",
-    "releaseNotes": "Вынос тяжёлых вычислений UI-стейта и рекомендаций на Dispatchers.Default (нулевая нагрузка на Main-поток при тиках плеера), персистентный дисковый кэш обогащённых карточек (240 фильмов, 7 дней) и единый SPARQL-пайплайн с точным ruwiki, адаптивный профиль производительности (Авто/Эко/Баланс/Ультра с учётом батареи, нагрева и ОЗУ), предиктивная предзагрузка постеров Coil по направлению скролла и Eco-режим для OCR.",
+    "versionName": "1.6.0",
+    "versionCode": 21,
+    "downloadUrl": "https://github.com/aga28307-cmyk/mauve/releases/download/v1.6.0/mauve-1.6.0-release.apk",
+    "fileSizeBytes": 8418170,
+    "sha256": "a3ddd6d01d0d504a43618da717cf4f45b6543b512cad81311440ca486d4b2b86",
+    "releaseNotes": "Умный поиск с автоисправлением раскладки (bynthcntkkfh → интерстеллар), нечётким поиском по опечаткам, поиском по актёрам и inline-фильтрами (год:2010-2024, рейтинг:8.5+, жанр:, тип:). Кликабельные аватары актёров с фильмографией, Киновечер-рулетка в желаниях, локальные «Итоги года» (Mauve Wrapped), а также блокировка экрана от случайных касаний (Touch Lock) и таймер сна в плеере.",
     "mandatory": false
   },
   "windows": {
-    "versionName": "1.5.0",
-    "downloadUrl": "https://github.com/aga28307-cmyk/mauve/releases/download/v1.5.0/Mauve-Setup-1.5.0.exe",
-    "fileSizeBytes": 30073721,
-    "sha256": "c01ed4dd7d4e17459b0808cc40755c610c782f9ecea854f846b0e3a70c6ff394",
-    "releaseNotes": "Hedged racing зеркал с отменой медленных запросов и EWMA-рейтингом балансеров (открытие потоков за ~0.5–1.5 с), локальный кольцевой RAM-буфер HLS-сегментов (/api/hls-proxy), удаление вложенного backdrop-filter, content-visibility + IntersectionObserver для постеров и адаптивный профиль производительности (Авто/Эко/Баланс/Ультра).",
+    "versionName": "1.6.0",
+    "downloadUrl": "https://github.com/aga28307-cmyk/mauve/releases/download/v1.6.0/Mauve-Setup-1.6.0.exe",
+    "fileSizeBytes": 30074030,
+    "sha256": "66b2c4292b52e0fed09e2bfce2d8e86a786898f1d1e88d74ce49a6d3414e9ae6",
+    "releaseNotes": "Глобальная командная палитра Ctrl+K (и /) с префиксами >, @, ? и быстрыми клавишами Alt+1..4 / Esc, умный поиск с автоисправлением раскладки и inline-фильтрами, Киновечер-рулетка в вишлисте и «Итоги года» (Mauve Wrapped).",
     "mandatory": false
   }
 }

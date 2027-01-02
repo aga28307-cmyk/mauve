@@ -249,11 +249,74 @@ function buildSearchVariants(raw) {
   return [...variants];
 }
 
+const EN_TO_RU_MAP = {
+  q: "й", w: "ц", e: "у", r: "к", t: "е", y: "н", u: "г", i: "ш", o: "щ", p: "з", "[": "х", "]": "ъ",
+  a: "ф", s: "ы", d: "в", f: "а", g: "п", h: "р", j: "о", k: "л", l: "д", ";": "ж", "'": "э",
+  z: "я", x: "ч", c: "с", v: "м", b: "и", n: "т", m: "ь", ",": "б", ".": "ю", "`": "ё"
+};
+
+function swapLayoutServer(str) {
+  return String(str || "").toLowerCase().split("").map((ch) => EN_TO_RU_MAP[ch] || ch).join("");
+}
+
+function looksMistypedRussianServer(text) {
+  const lower = String(text || "").toLowerCase();
+  if (/[а-яё]/.test(lower)) return false;
+  if (/[a-z][;'\[\],.][a-z]|[;'\[\]][a-z]{2,}/.test(lower)) return true;
+  const letters = lower.replace(/[^a-z]/g, "");
+  if (letters.length < 4) return false;
+  const enVowels = (letters.match(/[aeiouy]/g) || []).length;
+  const ruVowels = (swapLayoutServer(lower).match(/[аеёиоуыэюя]/g) || []).length;
+  return (enVowels === 0 && ruVowels >= 1) ||
+    (letters.length >= 6 && enVowels / letters.length < 0.14 && ruVowels / letters.length >= 0.25);
+}
+
+function parseServerSmartQuery(raw) {
+  const filters = { yearMin: null, yearMax: null, minRating: null, genre: null, mediaType: null };
+  const free = String(raw || "").replace(/(?:^|\s)(год|year|рейтинг|rating|жанр|genre|тип|type):([^\s]+)/gi, (_, k, v) => {
+    const key = k.toLowerCase();
+    const val = v.trim();
+    if (key === "год" || key === "year") {
+      const m = val.match(/^(\d{4})[-–](\d{4})$/);
+      if (m) { filters.yearMin = Number(m[1]); filters.yearMax = Number(m[2]); }
+      else if (val.endsWith("+")) { filters.yearMin = Number(val.slice(0, -1)) || null; }
+      else if (/^\d{4}$/.test(val)) { filters.yearMin = Number(val); filters.yearMax = Number(val); }
+    } else if (key === "рейтинг" || key === "rating") {
+      const n = parseFloat(val.replace("+", "").replace(",", "."));
+      if (Number.isFinite(n) && n > 0 && n <= 10) filters.minRating = n;
+    } else if (key === "жанр" || key === "genre") {
+      filters.genre = val.replace(/_/g, " ").toLowerCase();
+    } else if (key === "тип" || key === "type") {
+      const vl = val.toLowerCase();
+      if (vl.startsWith("сер") || vl.startsWith("ser") || vl === "tv") filters.mediaType = "SERIES";
+      else if (vl.startsWith("фил") || vl.startsWith("fil") || vl === "movie") filters.mediaType = "FILM";
+    }
+    return "";
+  }).replace(/\s+/g, " ").trim();
+  const effective = looksMistypedRussianServer(free) ? swapLayoutServer(free) : free;
+  return { free, effective, filters };
+}
+
+function applyServerInlineFilters(items, f) {
+  return items.filter((m) => {
+    if (f.yearMin && (!m.year || m.year < f.yearMin)) return false;
+    if (f.yearMax && (!m.year || m.year > f.yearMax)) return false;
+    if (f.minRating && Number(m.ratingKp || 0) < f.minRating) return false;
+    if (f.mediaType && m.mediaType !== f.mediaType) return false;
+    if (f.genre && !(m.genres || []).some((g) => g.toLowerCase().includes(f.genre))) return false;
+    return true;
+  });
+}
+
 async function handleSearch(query) {
   const trimmed = String(query || "").trim();
   if (trimmed.length < 2) return [];
 
-  const directUrl = trimmed.match(/\/(film|series)\/(\d+)/i);
+  const parsed = parseServerSmartQuery(trimmed);
+  const targetQuery = parsed.effective;
+  if (targetQuery.length < 2) return [];
+
+  const directUrl = targetQuery.match(/\/(film|series)\/(\d+)/i);
   if (directUrl) {
     const id = directUrl[2];
     const isSeries = directUrl[1].toLowerCase() === "series";
@@ -269,16 +332,16 @@ async function handleSearch(query) {
       synopsis: "Открытие по прямой ссылке."
     }];
   }
-  if (/^\d{3,9}$/.test(trimmed)) {
+  if (/^\d{5,9}$/.test(targetQuery)) {
     return [{
-      kpId: trimmed,
-      title: `Фильм #${trimmed}`,
+      kpId: targetQuery,
+      title: `Фильм #${targetQuery}`,
       originalTitle: "",
       year: 0,
       ratingKp: 0,
       mediaType: "FILM",
       genres: ["Фильм"],
-      posterUrl: normalizePosterUrl("", trimmed),
+      posterUrl: normalizePosterUrl("", targetQuery),
       synopsis: "Прямой запуск по ID."
     }];
   }
@@ -287,9 +350,9 @@ async function handleSearch(query) {
   const cachedSearch = getCached(searchCache, cacheKey, SEARCH_CACHE_TTL_MS);
   if (cachedSearch !== undefined) return cachedSearch;
 
-  for (const variant of buildSearchVariants(trimmed)) {
+  for (const variant of buildSearchVariants(targetQuery)) {
     try {
-      const kp = await searchKinopoiskV2(variant);
+      const kp = applyServerInlineFilters(await searchKinopoiskV2(variant), parsed.filters);
       if (kp.length > 0) {
         setCached(searchCache, cacheKey, kp);
         return kp;
@@ -298,7 +361,7 @@ async function handleSearch(query) {
       // continue to fallback
     }
     try {
-      const wd = await searchWikidataFallback(variant);
+      const wd = applyServerInlineFilters(await searchWikidataFallback(variant), parsed.filters);
       if (wd.length > 0) {
         setCached(searchCache, cacheKey, wd);
         return wd;

@@ -1,6 +1,7 @@
 package com.example.kinopoisk.data
 
 import com.example.kinopoisk.domain.MediaType
+import com.example.kinopoisk.domain.SmartSearchEngine
 import com.example.kinopoisk.domain.WishlistTextParser
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
@@ -458,9 +459,8 @@ class CatalogRepository(
         filter: CatalogFilter,
         query: String
     ): List<CatalogMovie> {
-        val normalizedQuery = query.trim().lowercase()
-        return movies.filter { movie ->
-            val matchesFilter = when (filter) {
+        val byCategory = movies.filter { movie ->
+            when (filter) {
                 CatalogFilter.ALL -> true
                 CatalogFilter.TOP_250 -> movie.isTop250
                 CatalogFilter.FILMS -> movie.mediaType == MediaType.FILM
@@ -474,14 +474,13 @@ class CatalogRepository(
                 CatalogFilter.ANIME -> movie.genres.any { it.contains("Аниме", ignoreCase = true) }
                 CatalogFilter.COMEDY -> movie.genres.any { it.contains("Комедия", ignoreCase = true) }
             }
-            val matchesQuery = normalizedQuery.isEmpty() ||
-                movie.title.lowercase().contains(normalizedQuery) ||
-                movie.originalTitle.lowercase().contains(normalizedQuery) ||
-                movie.kpId == normalizedQuery ||
-                movie.genres.any { it.lowercase().contains(normalizedQuery) }
-
-            matchesFilter && matchesQuery
         }
+        val parsed = SmartSearchEngine.parseQuery(query)
+        return SmartSearchEngine.filterAndRank(
+            movies = byCategory,
+            parsed = parsed,
+            castLookup = { kpId -> CuratedMovieCastByKpId[kpId].orEmpty() }
+        )
     }
 
     fun getRelatedMovies(current: CatalogMovie, limit: Int = 8): List<CatalogMovie> {
@@ -544,14 +543,19 @@ class CatalogRepository(
         val trimmed = query.trim()
         if (trimmed.length < 2) return@withContext emptyList()
 
-        val isDirectUrl = DIRECT_URL_REGEX.containsMatchIn(trimmed)
-        val numericTitleCandidate = isLikelyNumericTitle(trimmed)
-        val direct = parseDirectMediaInput(trimmed)
+        val parsed = SmartSearchEngine.parseQuery(trimmed)
+        val effectiveQuery = SmartSearchEngine.effectiveOnlineQuery(parsed)
+        if (effectiveQuery.length < 2) return@withContext emptyList()
+
+        val isDirectUrl = DIRECT_URL_REGEX.containsMatchIn(effectiveQuery)
+        val numericTitleCandidate = isLikelyNumericTitle(effectiveQuery)
+        val direct = parseDirectMediaInput(effectiveQuery)
         if (direct != null && (isDirectUrl || !numericTitleCandidate)) {
             return@withContext listOf(direct)
         }
 
-        val kpResults = queryKinopoiskSuggestV2(trimmed)
+        val kpResults = queryKinopoiskSuggestV2(effectiveQuery)
+            .filter { SmartSearchEngine.matchesInlineFilters(it, parsed) }
         if (kpResults.isNotEmpty()) {
             return@withContext if (direct != null && kpResults.none { it.kpId == direct.kpId }) {
                 kpResults + direct
@@ -561,7 +565,8 @@ class CatalogRepository(
         }
 
         // Automatic fallback to Wikidata P2603 (Kinopoisk Film ID)
-        val wdResults = queryWikidataKinopoiskFallback(trimmed)
+        val wdResults = queryWikidataKinopoiskFallback(effectiveQuery)
+            .filter { SmartSearchEngine.matchesInlineFilters(it, parsed) }
         if (wdResults.isNotEmpty()) {
             return@withContext if (direct != null && wdResults.none { it.kpId == direct.kpId }) {
                 wdResults + direct

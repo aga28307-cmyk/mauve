@@ -155,9 +155,7 @@
         }
 
         NSArray<NSString *> *audio = [strongSelf currentAudioNames];
-        if (audio.count > 0 && (NSUInteger)strongSelf.selectedAudioIndex >= audio.count) {
-            strongSelf.selectedAudioIndex = 0;
-        }
+        strongSelf.selectedAudioIndex = [strongSelf resolvePreferredAudioIndexForNames:audio];
 
         [strongSelf rebuildHeader];
         [strongSelf.tableView reloadData];
@@ -445,6 +443,28 @@
     [self loadSourcesRefresh:YES];
 }
 
+- (NSInteger)resolvePreferredAudioIndexForNames:(NSArray<NSString *> *)audioNames {
+    if (audioNames.count == 0) return 0;
+    NSString *preferred = [[MVStore shared] preferredAudioNameForKpId:self.movie.kpId];
+    if (preferred.length > 0) {
+        NSString *prefLow = [[preferred lowercaseString] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        for (NSUInteger i = 0; i < audioNames.count; i++) {
+            NSString *cand = [[audioNames[i] lowercaseString] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if ([cand isEqualToString:prefLow]) return (NSInteger)i;
+        }
+        for (NSUInteger i = 0; i < audioNames.count; i++) {
+            NSString *cand = [audioNames[i] lowercaseString];
+            if ([cand rangeOfString:prefLow].location != NSNotFound || [prefLow rangeOfString:cand].location != NSNotFound) {
+                return (NSInteger)i;
+            }
+        }
+    }
+    if (self.selectedAudioIndex >= 0 && (NSUInteger)self.selectedAudioIndex < audioNames.count) {
+        return self.selectedAudioIndex;
+    }
+    return 0;
+}
+
 - (void)pickAudioTapped:(UIButton *)sender {
     NSArray<NSString *> *audioNames = [self currentAudioNames];
     if (audioNames.count == 0) return;
@@ -460,6 +480,7 @@
             (void)a;
             weakSelf.selectedAudioIndex = (NSInteger)i;
             [[MVStore shared] setSavedAudioIndex:(NSInteger)i];
+            [[MVStore shared] setPreferredAudioName:name forKpId:weakSelf.movie.kpId];
             [weakSelf rebuildHeader];
         }]];
     }
@@ -509,9 +530,7 @@
             (void)a;
             weakSelf.selectedSeason = s.season;
             NSArray<NSString *> *audio = [weakSelf currentAudioNames];
-            if (audio.count > 0 && (NSUInteger)weakSelf.selectedAudioIndex >= audio.count) {
-                weakSelf.selectedAudioIndex = 0;
-            }
+            weakSelf.selectedAudioIndex = [weakSelf resolvePreferredAudioIndexForNames:audio];
             [weakSelf rebuildHeader];
             [weakSelf.tableView reloadData];
         }]];

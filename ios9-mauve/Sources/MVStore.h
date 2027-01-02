@@ -25,6 +25,8 @@
 - (void)setSavedQuality:(NSInteger)quality;
 - (NSInteger)savedAudioIndex;
 - (void)setSavedAudioIndex:(NSInteger)audioIndex;
+- (NSString *)preferredAudioNameForKpId:(NSString *)kpId;
+- (void)setPreferredAudioName:(NSString *)audioName forKpId:(NSString *)kpId;
 
 // Formatting helpers
 + (NSString *)formatTime:(double)seconds;

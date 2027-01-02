@@ -47,7 +47,9 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.TextSnippet
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Casino
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -59,7 +61,6 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.TextSnippet
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -126,6 +127,7 @@ fun WishlistScreen(
 ) {
     val colors = CinemaTheme.colors
     var quickInput by remember { mutableStateOf("") }
+    var showRouletteSheet by remember { mutableStateOf(false) }
     val swipeGroupState = rememberTelegramSwipeGroupState()
     val likedIds = remember(uiState.likedMovies) { uiState.likedMovies.map { it.kpId }.toSet() }
 
@@ -198,6 +200,7 @@ fun WishlistScreen(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                         )
                     },
+                    onOpenRoulette = { showRouletteSheet = true },
                     onRetryAllUnmatched = onRetryAllUnmatched
                 )
             }
@@ -401,6 +404,14 @@ fun WishlistScreen(
             onDismiss = { onOpenImportSheet(false) }
         )
     }
+    if (showRouletteSheet) {
+        WishlistRouletteBottomSheet(
+            wishlistItems = uiState.wishlistItems,
+            fallbackCatalog = uiState.allCatalogMovies,
+            onPlayMovie = onPlayMovie,
+            onDismiss = { showRouletteSheet = false }
+        )
+    }
 }
 
 @Composable
@@ -412,6 +423,7 @@ private fun WishlistProgressHero(
     progress: Float,
     onImportText: () -> Unit,
     onImportScreenshot: () -> Unit,
+    onOpenRoulette: () -> Unit,
     onRetryAllUnmatched: () -> Unit
 ) {
     val colors = CinemaTheme.colors
@@ -469,11 +481,11 @@ private fun WishlistProgressHero(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 MauvePrimaryButton(
                     text = "Текст",
-                    leadingIcon = Icons.Rounded.TextSnippet,
+                    leadingIcon = Icons.AutoMirrored.Rounded.TextSnippet,
                     onClick = onImportText,
                     height = 44.dp,
                     modifier = Modifier.weight(1f)
@@ -482,6 +494,13 @@ private fun WishlistProgressHero(
                     text = "Скриншот",
                     leadingIcon = Icons.Rounded.ImageSearch,
                     onClick = onImportScreenshot,
+                    height = 44.dp,
+                    modifier = Modifier.weight(1f)
+                )
+                MauveSecondaryButton(
+                    text = "Рулетка",
+                    leadingIcon = Icons.Rounded.Casino,
+                    onClick = onOpenRoulette,
                     height = 44.dp,
                     modifier = Modifier.weight(1f)
                 )

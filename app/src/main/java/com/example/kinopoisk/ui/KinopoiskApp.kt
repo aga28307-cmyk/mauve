@@ -419,6 +419,9 @@ fun KinopoiskApp(
                                         userRating = uiState.userRatings[movie.kpId],
                                         savedProgress = savedProgress,
                                         isExpandedScreen = isExpandedScreen,
+                                        allCatalogMovies = uiState.allCatalogMovies,
+                                        watchedIds = uiState.watchedItems.mapTo(HashSet()) { it.movie.kpId },
+                                        userRatings = uiState.userRatings,
                                         onLoadDetails = { viewModel.loadMovieDetails(movie.kpId) },
                                         onBack = {
                                             if (backStack.size > 1) backStack.removeLastOrNull()
@@ -432,6 +435,10 @@ fun KinopoiskApp(
                                         onToggleWishlist = { viewModel.toggleMovieInWishlist(movie) },
                                         onSetUserRating = { score -> viewModel.setUserRating(movie, score) },
                                         onSelectRelatedMovie = ::openMovieDetail,
+                                        onSearchCastInCatalog = { actorName ->
+                                            navigateToTopLevel(CatalogDestination)
+                                            viewModel.onCatalogSearchQueryChanged(actorName)
+                                        },
                                         onOpenAiSimilar = {
                                             viewModel.updateAiPrompt("Фильмы похожие на «${movie.title}»")
                                             viewModel.setAiAdvisorOpen(true)

@@ -111,6 +111,35 @@ static const NSTimeInterval kMVSearchCacheTTL = 5.0 * 60.0;
     return [re stringByReplacingMatchesInString:str options:0 range:NSMakeRange(0, str.length) withTemplate:rep];
 }
 
+- (NSString *)swapLatinToRussianLayout:(NSString *)raw {
+    if (raw.length < 2) return nil;
+    static NSDictionary<NSString *, NSString *> *enToRu = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        enToRu = @{
+            @"q": @"й", @"w": @"ц", @"e": @"у", @"r": @"к", @"t": @"е", @"y": @"н",
+            @"u": @"г", @"i": @"ш", @"o": @"щ", @"p": @"з", @"[": @"х", @"]": @"ъ",
+            @"a": @"ф", @"s": @"ы", @"d": @"в", @"f": @"а", @"g": @"п", @"h": @"р",
+            @"j": @"о", @"k": @"л", @"l": @"д", @";": @"ж", @"'": @"э", @"z": @"я",
+            @"x": @"ч", @"c": @"с", @"v": @"м", @"b": @"и", @"n": @"т", @"m": @"ь",
+            @",": @"б", @".": @"ю", @"`": @"ё"
+        };
+    });
+    NSString *lower = [raw lowercaseString];
+    BOOL hasLatin = NO;
+    BOOL hasCyrillic = NO;
+    NSMutableString *out = [NSMutableString stringWithCapacity:lower.length];
+    for (NSUInteger i = 0; i < lower.length; i++) {
+        unichar ch = [lower characterAtIndex:i];
+        if (ch >= 0x0410 && ch <= 0x044F) hasCyrillic = YES;
+        if (ch >= 'a' && ch <= 'z') hasLatin = YES;
+        NSString *key = [NSString stringWithCharacters:&ch length:1];
+        [out appendString:(enToRu[key] ?: key)];
+    }
+    if (!hasLatin || hasCyrillic) return nil;
+    return out;
+}
+
 - (NSArray<NSString *> *)buildSearchVariants:(NSString *)raw {
     NSMutableOrderedSet<NSString *> *set = [NSMutableOrderedSet orderedSet];
     NSString *primary = raw ?: @"";
@@ -120,7 +149,12 @@ static const NSTimeInterval kMVSearchCacheTTL = 5.0 * 60.0;
     primary = [self replaceRegex:@"[\"'«»]" inString:primary with:@""];
     primary = [self replaceRegex:@"\\s+" inString:primary with:@" "];
     primary = [primary stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    // If mistyped Russian on Latin keyboard (e.g. "bynthcntkkfh"), try Cyrillic layout too (#7)
+    NSString *swapped = [self swapLatinToRussianLayout:primary];
     if (primary.length >= 2) [set addObject:primary];
+    if (swapped.length >= 2 && ![swapped isEqualToString:[primary lowercaseString]]) {
+        [set addObject:swapped];
+    }
 
     NSString *noParens = [self replaceRegex:@"\\([^)]*\\)" inString:primary with:@" "];
     noParens = [[self replaceRegex:@"\\s+" inString:noParens with:@" "] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];

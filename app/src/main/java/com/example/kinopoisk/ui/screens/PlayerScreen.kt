@@ -54,8 +54,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddTask
+import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Check
@@ -69,6 +73,8 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Replay
@@ -271,6 +277,37 @@ fun PlayerScreen(
 
     var fullscreenControlsExpanded by remember(isFullscreen) { mutableStateOf(false) }
     var fullscreenHandleDimmed by remember(isFullscreen) { mutableStateOf(false) }
+    // Touch Lock & Sleep Timer (#30)
+    var isTouchLocked by remember { mutableStateOf(false) }
+    var showUnlockHint by remember { mutableStateOf(false) }
+    var sleepTimerRemainingSeconds by remember { mutableIntStateOf(0) }
+    var sleepTimerTriggeredNotice by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = isTouchLocked) {
+        showUnlockHint = true
+    }
+
+    LaunchedEffect(showUnlockHint, isTouchLocked) {
+        if (showUnlockHint && isTouchLocked) {
+            delay(2800L)
+            showUnlockHint = false
+        }
+    }
+
+    LaunchedEffect(sleepTimerRemainingSeconds) {
+        if (sleepTimerRemainingSeconds <= 0) return@LaunchedEffect
+        delay(1000L)
+        val next = sleepTimerRemainingSeconds - 1
+        sleepTimerRemainingSeconds = next
+        if (next == 0) {
+            isTouchLocked = false
+            sleepTimerTriggeredNotice = true
+            if (isFullscreen) {
+                latestToggleFullscreen(false)
+            }
+            onMinimizeToMiniPlayer()
+        }
+    }
 
     // Auto-collapse expanded fullscreen controls after 4s, and fade tiny handle down after 2.5s
     LaunchedEffect(isFullscreen, fullscreenControlsExpanded) {
@@ -405,24 +442,140 @@ fun PlayerScreen(
                         }
                     }
 
-                    // Compact auto-dimming trigger pill (32dp) — almost invisible when idle
-                    Surface(
-                        onClick = { fullscreenControlsExpanded = !fullscreenControlsExpanded },
-                        shape = CircleShape,
-                        color = Color.Black.copy(alpha = if (fullscreenControlsExpanded) 0.78f else 0.52f),
-                        border = BorderStroke(
-                            width = 1.dp,
-                            color = if (fullscreenControlsExpanded) colors.accent.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.22f)
-                        ),
-                        modifier = Modifier.size(34.dp)
+                    // Touch Lock button inside fullscreen controls (#30)
+                    AnimatedVisibility(
+                        visible = fullscreenControlsExpanded && !isTouchLocked,
+                        enter = expandHorizontally(expandFrom = Alignment.End) + fadeIn(),
+                        exit = shrinkHorizontally(shrinkTowards = Alignment.End) + fadeOut()
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (fullscreenControlsExpanded) Icons.Rounded.Close else Icons.Rounded.Tune,
-                                contentDescription = if (fullscreenControlsExpanded) "Скрыть панель" else "Показать кнопки плеера",
-                                tint = if (fullscreenControlsExpanded) colors.textPrimary else colors.accent,
-                                modifier = Modifier.size(16.dp)
+                        Surface(
+                            onClick = {
+                                fullscreenControlsExpanded = false
+                                isTouchLocked = true
+                                showUnlockHint = true
+                            },
+                            shape = CircleShape,
+                            color = colors.glassStrongFill,
+                            border = BorderStroke(1.dp, colors.glassBorderBrush)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Lock,
+                                    contentDescription = "Заблокировать экран",
+                                    tint = colors.accent,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = "Замок",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.textPrimary
+                                )
+                            }
+                        }
+                    }
+
+                    // Sleep timer live countdown badge (#30)
+                    if (sleepTimerRemainingSeconds > 0) {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = 0.65f),
+                            border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.55f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Bedtime,
+                                    contentDescription = null,
+                                    tint = colors.accent,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                val mins = sleepTimerRemainingSeconds / 60
+                                val secs = sleepTimerRemainingSeconds % 60
+                                Text(
+                                    text = String.format(java.util.Locale.US, "%d:%02d", mins, secs),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White
+                                )
+                            }
+                        }
+                    }
+
+                    // Compact auto-dimming trigger pill (32dp) — almost invisible when idle
+                    if (!isTouchLocked) {
+                        Surface(
+                            onClick = { fullscreenControlsExpanded = !fullscreenControlsExpanded },
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = if (fullscreenControlsExpanded) 0.78f else 0.52f),
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (fullscreenControlsExpanded) colors.accent.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.22f)
+                            ),
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = if (fullscreenControlsExpanded) Icons.Rounded.Close else Icons.Rounded.Tune,
+                                    contentDescription = if (fullscreenControlsExpanded) "Скрыть панель" else "Показать кнопки плеера",
+                                    tint = if (fullscreenControlsExpanded) colors.textPrimary else colors.accent,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Touch Lock transparent absorber overlay — unlock by long press (#30)
+                if (isTouchLocked) {
+                    @OptIn(ExperimentalFoundationApi::class)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .combinedClickable(
+                                onClick = { showUnlockHint = true },
+                                onLongClick = {
+                                    isTouchLocked = false
+                                    showUnlockHint = false
+                                }
                             )
+                    ) {
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = showUnlockHint,
+                            enter = fadeIn(),
+                            exit = fadeOut(),
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 26.dp)
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = Color.Black.copy(alpha = 0.78f),
+                                border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.65f))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.LockOpen,
+                                        contentDescription = null,
+                                        tint = colors.accent,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Экран заблокирован · удерживайте для разблокировки",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Color.White
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -603,11 +756,23 @@ fun PlayerScreen(
         PlayerSettingsBottomSheet(
             settings = playerSettings,
             activeMirror = activeMirror,
+            sleepTimerRemainingSeconds = sleepTimerRemainingSeconds,
+            isTouchLocked = isTouchLocked,
             onSelectQuality = onSelectQuality,
             onSelectSpeed = onSelectSpeed,
             onSelectAudioPreset = onSelectAudioPreset,
             onSelectDetectedTrack = onSelectDetectedTrack,
             onSelectMirror = onSelectMirror,
+            onSelectSleepTimerMinutes = { mins ->
+                sleepTimerRemainingSeconds = if (mins <= 0) 0 else mins * 60
+                sleepTimerTriggeredNotice = false
+            },
+            onEnableTouchLock = {
+                showSettingsSheet = false
+                if (!isFullscreen) onToggleFullscreen(true)
+                isTouchLocked = true
+                showUnlockHint = true
+            },
             onDismiss = { showSettingsSheet = false }
         )
     }
@@ -1066,11 +1231,15 @@ private fun PlayerSettingBadge(
 fun PlayerSettingsBottomSheet(
     settings: PlayerSettingsState,
     activeMirror: PlayerMirror,
+    sleepTimerRemainingSeconds: Int = 0,
+    isTouchLocked: Boolean = false,
     onSelectQuality: (VideoQuality) -> Unit,
     onSelectSpeed: (PlaybackSpeed) -> Unit,
     onSelectAudioPreset: (AudioTrackPreset) -> Unit,
     onSelectDetectedTrack: (Int) -> Unit,
     onSelectMirror: (PlayerMirror) -> Unit,
+    onSelectSleepTimerMinutes: (Int) -> Unit = {},
+    onEnableTouchLock: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val colors = CinemaTheme.colors
@@ -1095,11 +1264,15 @@ fun PlayerSettingsBottomSheet(
         PlayerSettingsContent(
             settings = settings,
             activeMirror = activeMirror,
+            sleepTimerRemainingSeconds = sleepTimerRemainingSeconds,
+            isTouchLocked = isTouchLocked,
             onSelectQuality = onSelectQuality,
             onSelectSpeed = onSelectSpeed,
             onSelectAudioPreset = onSelectAudioPreset,
             onSelectDetectedTrack = onSelectDetectedTrack,
             onSelectMirror = onSelectMirror,
+            onSelectSleepTimerMinutes = onSelectSleepTimerMinutes,
+            onEnableTouchLock = onEnableTouchLock,
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
@@ -1114,11 +1287,15 @@ fun PlayerSettingsBottomSheet(
 fun PlayerSettingsContent(
     settings: PlayerSettingsState,
     activeMirror: PlayerMirror,
+    sleepTimerRemainingSeconds: Int = 0,
+    isTouchLocked: Boolean = false,
     onSelectQuality: (VideoQuality) -> Unit,
     onSelectSpeed: (PlaybackSpeed) -> Unit,
     onSelectAudioPreset: (AudioTrackPreset) -> Unit,
     onSelectDetectedTrack: (Int) -> Unit,
     onSelectMirror: (PlayerMirror) -> Unit,
+    onSelectSleepTimerMinutes: (Int) -> Unit = {},
+    onEnableTouchLock: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = CinemaTheme.colors
@@ -1303,6 +1480,44 @@ fun PlayerSettingsContent(
                         onClick = { onSelectMirror(mirror) }
                     )
                 }
+            }
+        }
+
+        // 5. Sleep Timer & Touch Lock (#30)
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            SettingsSectionTitle(
+                icon = Icons.Rounded.Bedtime,
+                title = if (sleepTimerRemainingSeconds > 0) {
+                    val m = sleepTimerRemainingSeconds / 60
+                    val s = sleepTimerRemainingSeconds % 60
+                    String.format(java.util.Locale.US, "Таймер сна (%d:%02d)", m, s)
+                } else {
+                    "Таймер сна и блокировка"
+                },
+                accent = colors.accent
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf(0 to "Выкл", 15 to "15 мин", 30 to "30 мин", 45 to "45 мин", 60 to "60 мин").forEach { (mins, label) ->
+                    val selected = if (mins == 0) sleepTimerRemainingSeconds == 0
+                    else sleepTimerRemainingSeconds in ((mins - 1) * 60 + 1)..(mins * 60)
+                    SelectableSettingChip(
+                        label = label,
+                        selected = selected,
+                        activeBrush = colors.accentBrush,
+                        selectedTextColor = colors.onAccent,
+                        onClick = { onSelectSleepTimerMinutes(mins) }
+                    )
+                }
+                SelectableSettingChip(
+                    label = if (isTouchLocked) "Экран заблокирован" else "Заблокировать экран",
+                    selected = isTouchLocked,
+                    activeBrush = colors.accentBrush,
+                    selectedTextColor = colors.onAccent,
+                    onClick = onEnableTouchLock
+                )
             }
         }
     }

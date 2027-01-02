@@ -242,6 +242,34 @@ static double MVStoreDouble(id obj) {
     [ud synchronize];
 }
 
+// Per-title studio voiceover memory (#78)
+- (NSString *)preferredAudioNameForKpId:(NSString *)kpId {
+    if (kpId.length == 0) return nil;
+    @synchronized(self) {
+        NSDictionary *map = [[NSUserDefaults standardUserDefaults] dictionaryForKey:@"mauve.audioByKpId"];
+        id val = [map isKindOfClass:[NSDictionary class]] ? map[kpId] : nil;
+        return ([val isKindOfClass:[NSString class]] && ((NSString *)val).length > 0) ? (NSString *)val : nil;
+    }
+}
+
+- (void)setPreferredAudioName:(NSString *)audioName forKpId:(NSString *)kpId {
+    if (kpId.length == 0 || audioName.length == 0) return;
+    @synchronized(self) {
+        NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+        NSDictionary *existing = [ud dictionaryForKey:@"mauve.audioByKpId"];
+        NSMutableDictionary *mut = [existing isKindOfClass:[NSDictionary class]]
+            ? [existing mutableCopy]
+            : [NSMutableDictionary dictionary];
+        if (mut.count > 250) {
+            NSString *dropKey = mut.allKeys.firstObject;
+            if (dropKey) [mut removeObjectForKey:dropKey];
+        }
+        mut[kpId] = [audioName copy];
+        [ud setObject:mut forKey:@"mauve.audioByKpId"];
+        [ud synchronize];
+    }
+}
+
 #pragma mark - Formatting
 
 + (NSString *)formatTime:(double)seconds {

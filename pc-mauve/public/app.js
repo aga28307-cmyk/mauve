@@ -238,7 +238,7 @@
 
   // In-App Updater state (backed by /api/update/* on local desktop server)
   let updateState = {
-    currentVersion: "1.5.0",
+    currentVersion: "1.6.0",
     status: "IDLE",
     release: null,
     downloadProgress: 0,
@@ -1908,15 +1908,88 @@
     return picked;
   }
 
+  const EN_TO_RU_LAYOUT = {
+    q: "й", w: "ц", e: "у", r: "к", t: "е", y: "н", u: "г", i: "ш", o: "щ", p: "з", "[": "х", "]": "ъ",
+    a: "ф", s: "ы", d: "в", f: "а", g: "п", h: "р", j: "о", k: "л", l: "д", ";": "ж", "'": "э",
+    z: "я", x: "ч", c: "с", v: "м", b: "и", n: "т", m: "ь", ",": "б", ".": "ю", "`": "ё"
+  };
+  const RU_TO_EN_LAYOUT = Object.fromEntries(Object.entries(EN_TO_RU_LAYOUT).map(([k, v]) => [v, k]));
+
+  function swapKeyboardLayout(str) {
+    const low = String(str || "").toLowerCase();
+    const map = /[а-яё]/.test(low) ? RU_TO_EN_LAYOUT : EN_TO_RU_LAYOUT;
+    return low.split("").map((c) => map[c] || c).join("");
+  }
+
+  function parseInlineSearch(raw) {
+    const f = { yearMin: null, yearMax: null, minRating: null, genre: null, country: null, mediaType: null };
+    const free = String(raw || "").replace(/(?:^|\s)(год|year|рейтинг|rating|жанр|genre|страна|country|тип|type):([^\s]+)/gi, (_, k, v) => {
+      const key = k.toLowerCase();
+      const val = v.trim();
+      if (key === "год" || key === "year") {
+        const rng = val.match(/^(\d{4})[-–](\d{4})$/);
+        if (rng) { f.yearMin = Number(rng[1]); f.yearMax = Number(rng[2]); }
+        else if (val.endsWith("+")) { f.yearMin = Number(val.slice(0, -1)) || null; }
+        else if (/^\d{4}$/.test(val)) { f.yearMin = Number(val); f.yearMax = Number(val); }
+      } else if (key === "рейтинг" || key === "rating") {
+        const n = parseFloat(val.replace("+", "").replace(",", "."));
+        if (Number.isFinite(n) && n > 0 && n <= 10) f.minRating = n;
+      } else if (key === "жанр" || key === "genre") {
+        f.genre = val.replace(/_/g, " ").toLowerCase();
+      } else if (key === "страна" || key === "country") {
+        f.country = val.replace(/_/g, " ").toLowerCase();
+      } else if (key === "тип" || key === "type") {
+        const vl = val.toLowerCase();
+        if (vl.startsWith("сер") || vl.startsWith("ser") || vl === "tv") f.mediaType = "SERIES";
+        else if (vl.startsWith("фил") || vl.startsWith("fil") || vl === "movie") f.mediaType = "FILM";
+      }
+      return "";
+    }).replace(/\s+/g, " ").trim();
+    const swapped = swapKeyboardLayout(free);
+    const hasFilters = Boolean(f.yearMin || f.yearMax || f.minRating || f.genre || f.country || f.mediaType);
+    return { free: free.toLowerCase(), swapped: swapped === free.toLowerCase() ? "" : swapped, filters: f, hasFilters };
+  }
+
+  function movieMatchesInlineFilters(m, f) {
+    if (f.yearMin && (!m.year || m.year < f.yearMin)) return false;
+    if (f.yearMax && (!m.year || m.year > f.yearMax)) return false;
+    if (f.minRating && Number(m.ratingKp || 0) < f.minRating) return false;
+    if (f.mediaType && m.mediaType !== f.mediaType) return false;
+    if (f.genre) {
+      const gs = swapKeyboardLayout(f.genre);
+      if (!(m.genres || []).some((g) => g.toLowerCase().includes(f.genre) || g.toLowerCase().includes(gs))) return false;
+    }
+    if (f.country) {
+      const cs = swapKeyboardLayout(f.country);
+      const mc = (m.country || "").toLowerCase();
+      if (!mc.includes(f.country) && !mc.includes(cs)) return false;
+    }
+    return true;
+  }
+
+  function movieMatchesSmartText(m, q, swapped) {
+    if (!q) return true;
+    if (String(m.kpId) === q) return true;
+    const t = (m.title || "").toLowerCase();
+    const o = (m.originalTitle || "").toLowerCase();
+    const genres = (m.genres || []).join(" ").toLowerCase();
+    const cast = (CURATED_CAST[m.kpId] || []).map((c) => `${c.name} ${c.role || ""}`).join(" ").toLowerCase();
+    const hay = `${t} ${o} ${genres} ${cast}`;
+    if (hay.includes(q) || (swapped && hay.includes(swapped))) return true;
+    return false;
+  }
+
   function getFilteredCatalog() {
-    const q = state.searchQuery.trim().toLowerCase();
-    if (q) {
+    const raw = state.searchQuery.trim();
+    if (raw) {
+      const parsed = parseInlineSearch(raw);
       const merged = new Map();
-      onlineResults.forEach((m) => merged.set(m.kpId, m));
+      onlineResults
+        .filter((m) => movieMatchesInlineFilters(m, parsed.filters))
+        .forEach((m) => merged.set(m.kpId, m));
       CURATED.filter((m) =>
-        m.title.toLowerCase().includes(q) ||
-        (m.originalTitle || "").toLowerCase().includes(q) ||
-        m.kpId === q
+        movieMatchesInlineFilters(m, parsed.filters) &&
+        movieMatchesSmartText(m, parsed.free, parsed.swapped)
       ).forEach((m) => { if (!merged.has(m.kpId)) merged.set(m.kpId, m); });
       return [...merged.values()];
     }
@@ -2569,6 +2642,7 @@
         <div style="display:flex;gap:10px;flex-wrap:wrap;">
           <button class="btn-primary" id="wlImportTextBtn">Вставить текст</button>
           <button class="btn-secondary" id="wlImportShotBtn">Загрузить скриншот (или Ctrl+V)</button>
+          <button class="btn-secondary" id="wlRouletteBtn">🎲 Рулетка</button>
         </div>
       </div>
 
@@ -2642,9 +2716,12 @@
           <div class="page-title">Просмотрено</div>
           <div class="page-sub">Всего: ${state.watched.length} · свайп по строке для действий</div>
         </div>
-        <div class="segmented">
-          <button class="seg-btn ${state.watchedView === "LIST" ? "active" : ""}" data-watched-view="LIST">Список</button>
-          <button class="seg-btn ${state.watchedView === "GRID" ? "active" : ""}" data-watched-view="GRID">Сетка</button>
+        <div style="display:flex;align-items:center;gap:10px;">
+          ${(state.watched.length || state.liked.length) ? `<button class="btn-secondary" id="openWrappedBtn">✦ Итоги года</button>` : ""}
+          <div class="segmented">
+            <button class="seg-btn ${state.watchedView === "LIST" ? "active" : ""}" data-watched-view="LIST">Список</button>
+            <button class="seg-btn ${state.watchedView === "GRID" ? "active" : ""}" data-watched-view="GRID">Сетка</button>
+          </div>
         </div>
       </div>
       ${state.watched.length ? (
@@ -2939,6 +3016,25 @@
     `;
   }
 
+  let cmdkQuery = "";
+  let rouletteFilter = "ALL";
+  let roulettePick = null;
+  let rouletteSkipped = new Set();
+
+  function pickRouletteMovie() {
+    const wlPool = state.wishlist.filter((w) => !w.completed && w.movie).map((w) => w.movie);
+    const base = wlPool.length >= 2 ? wlPool : CURATED;
+    const filtered = base.filter((m) => {
+      if (rouletteSkipped.has(m.kpId)) return false;
+      if (rouletteFilter === "FILM") return m.mediaType === "FILM";
+      if (rouletteFilter === "SERIES") return m.mediaType === "SERIES";
+      if (rouletteFilter === "TOP") return (m.ratingKp || 0) >= 8.0;
+      return true;
+    });
+    if (!filtered.length) return null;
+    return filtered[Math.floor(Math.random() * filtered.length)];
+  }
+
   function renderModal() {
     const host = document.getElementById("modalHost");
     if (!activeModal) {
@@ -2949,7 +3045,213 @@
     }
     host.classList.remove("hidden");
 
-    if (activeModal === "onboarding") {
+    if (activeModal === "cmdk") {
+      const q = cmdkQuery.trim();
+      const isCmd = q.startsWith(">");
+      const isActor = q.startsWith("@");
+      const isAi = q.startsWith("?");
+      const term = (isCmd || isActor || isAi ? q.slice(1) : q).trim().toLowerCase();
+      const swapped = swapKeyboardLayout(term);
+
+      const commands = [
+        { id: "tab:catalog", title: "Каталог", sub: "Перейти на главный экран (Alt+1)" },
+        { id: "tab:wishlist", title: "Список желаний", sub: "Перейти к вишлисту (Alt+2)" },
+        { id: "tab:watched", title: "Просмотрено", sub: "История и итоги года (Alt+3)" },
+        { id: "tab:favorites", title: "Избранное", sub: "Сохранённые фильмы (Alt+4)" },
+        { id: "act:roulette", title: "Киновечер-рулетка", sub: "Случайный выбор фильма на вечер" },
+        { id: "act:wrapped", title: "Итоги года (Mauve Wrapped)", sub: "Топ жанров, оценки и статистика" },
+        { id: "act:sync", title: "Синхронизировать с облаком", sub: "Обновить библиотеку с Android" },
+        { id: "act:updates", title: "Проверить обновления", sub: "Сравнить с GitHub Releases" },
+        { id: "act:eco", title: "Переключить Эко-режим", sub: `Текущий: ${state.perfProfile || "AUTO"}` },
+        { id: "act:winter", title: "Переключить Зимний режим", sub: state.winterMode ? "Включён" : "Выключен" }
+      ];
+
+      let bodyHtml = "";
+      if (isAi) {
+        bodyHtml = `
+          <div class="inset-group">
+            <button class="inset-row" data-cmdk-ai="${esc(term)}">
+              <span class="row-text">
+                <span class="row-title">✦ Спросить KinoAI: «${esc(term || "подбери фильм на вечер")}»</span>
+                <span class="row-sub">Откроет AI-подбор и сразу запустит поиск</span>
+              </span>
+              <span class="row-trailing">Enter</span>
+            </button>
+          </div>
+        `;
+      } else if (isCmd) {
+        const matchedCmds = commands.filter((c) => !term || c.title.toLowerCase().includes(term) || c.sub.toLowerCase().includes(term));
+        bodyHtml = `
+          <div class="inset-group">
+            ${matchedCmds.map((c) => `
+              <button class="inset-row" data-cmdk-cmd="${esc(c.id)}">
+                <span class="row-text">
+                  <span class="row-title">${esc(c.title)}</span>
+                  <span class="row-sub">${esc(c.sub)}</span>
+                </span>
+                <span class="row-trailing">›</span>
+              </button>
+            `).join("")}
+          </div>
+        `;
+      } else {
+        const allMovies = [...new Map([...state.recent, ...state.favorites, ...state.watched, ...CURATED].map((m) => [m.kpId, m])).values()];
+        const hits = allMovies.filter((m) => {
+          if (!term) return true;
+          if (isActor) {
+            const cast = (CURATED_CAST[m.kpId] || []).map((c) => c.name.toLowerCase()).join(" ");
+            return cast.includes(term) || (swapped && cast.includes(swapped));
+          }
+          return movieMatchesSmartText(m, term, swapped);
+        }).slice(0, 8);
+
+        bodyHtml = `
+          ${hits.length ? `
+            <div class="inset-section">
+              <div class="inset-label">${isActor ? "Фильмы по актёрам" : "Фильмы и сериалы"}</div>
+              <div class="inset-group">
+                ${hits.map((m) => {
+                  const prog = state.progressMap[m.kpId];
+                  const pct = prog && prog.durationSeconds > 60 ? Math.round((prog.positionSeconds / prog.durationSeconds) * 100) : 0;
+                  return `
+                    <button class="inset-row" data-cmdk-movie="${esc(m.kpId)}">
+                      <span class="row-left">
+                        <img class="wishlist-thumb" src="${esc(m.posterUrl)}" alt="" />
+                        <span class="row-text">
+                          <span class="row-title">${esc(m.title)}</span>
+                          <span class="row-sub">${[m.ratingKp ? `★ ${m.ratingKp.toFixed(1)}` : "", m.year || "", pct > 2 ? `Прогресс ${pct}%` : ""].filter(Boolean).join(" · ")}</span>
+                        </span>
+                      </span>
+                      <span class="row-trailing">›</span>
+                    </button>
+                  `;
+                }).join("")}
+              </div>
+            </div>
+          ` : `<div class="section-sub" style="padding:8px 4px;">Ничего не найдено. Попробуйте > команды, @ актёр или ? AI.</div>`}
+        `;
+      }
+
+      host.innerHTML = `
+        <div class="modal-sheet" style="max-width:600px;">
+          <div class="top-bar">
+            <div>
+              <div style="font-size:18px;font-weight:600;">Командная палитра</div>
+              <div class="section-sub">Фильмы · &gt; команды · @ актёры · ? KinoAI · Esc закрыть</div>
+            </div>
+            <button class="btn-secondary" id="closeModalBtn">Esc</button>
+          </div>
+          <div class="search-box" style="max-width:none;">
+            <span style="color:var(--mauve-text-muted)">⌘</span>
+            <input id="cmdkInput" type="text" placeholder="Название, > команда, @ актёр или ? запрос для AI..." value="${esc(cmdkQuery)}" />
+          </div>
+          ${bodyHtml}
+        </div>
+      `;
+    } else if (activeModal === "roulette") {
+      if (!roulettePick) roulettePick = pickRouletteMovie();
+      const pick = roulettePick;
+      host.innerHTML = `
+        <div class="modal-sheet" style="max-width:520px;">
+          <div class="top-bar">
+            <div>
+              <div style="font-size:20px;font-weight:600;">Киновечер-рулетка</div>
+              <div class="section-sub">Случайный выбор из желаний или каталога</div>
+            </div>
+            <button class="btn-secondary" id="closeModalBtn">Закрыть</button>
+          </div>
+          <div class="chip-row">
+            ${[["ALL", "Все"], ["FILM", "Фильмы"], ["SERIES", "Сериалы"], ["TOP", "8.0+"]].map(([id, lbl]) => `
+              <button class="chip-btn ${rouletteFilter === id ? "active" : ""}" data-rl-filter="${id}">${lbl}</button>
+            `).join("")}
+          </div>
+          ${pick ? `
+            <div class="card" style="display:flex;gap:14px;align-items:center;">
+              <img src="${esc(pick.posterUrl)}" alt="" style="width:92px;aspect-ratio:2/3;object-fit:cover;border-radius:12px;" />
+              <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:5px;">
+                <div style="font-size:11px;color:var(--mauve-accent);font-weight:600;">ВЫБОР НА ВЕЧЕР</div>
+                <div style="font-size:18px;font-weight:700;">${esc(pick.title)}</div>
+                <div class="section-sub">${[pick.ratingKp ? `★ ${pick.ratingKp.toFixed(1)}` : "", pick.year || "", (pick.genres || []).slice(0, 2).join(" · ")].filter(Boolean).join(" · ")}</div>
+              </div>
+            </div>
+            <button class="btn-primary full" id="rlPlayBtn">▶ Смотреть сейчас</button>
+            <div style="display:flex;gap:10px;">
+              <button class="btn-secondary full" id="rlSpinBtn">🎲 Крутить ещё</button>
+              <button class="btn-secondary full" id="rlSkipBtn">Отложить</button>
+            </div>
+          ` : `<div class="section-sub">Нет подходящих фильмов под выбранный фильтр.</div>`}
+        </div>
+      `;
+    } else if (activeModal === "wrapped") {
+      const allSig = [...new Map([...state.watched, ...state.liked, ...state.favorites].map((m) => [m.kpId, m])).values()];
+      const filmsCnt = state.watched.filter((m) => m.mediaType !== "SERIES").length;
+      const seriesCnt = state.watched.filter((m) => m.mediaType === "SERIES").length;
+      const ratingVals = Object.values(state.userRatings || {}).filter((n) => n >= 1 && n <= 10);
+      const avgMy = ratingVals.length ? (ratingVals.reduce((a, b) => a + b, 0) / ratingVals.length).toFixed(1) : "—";
+      const kpVals = state.watched.map((m) => Number(m.ratingKp || 0)).filter((n) => n > 0);
+      const avgKp = kpVals.length ? (kpVals.reduce((a, b) => a + b, 0) / kpVals.length).toFixed(1) : "—";
+      const wlPct = state.wishlist.length ? Math.round((state.wishlist.filter((w) => w.completed).length / state.wishlist.length) * 100) : 0;
+      const genreCounts = {};
+      allSig.forEach((m) => (m.genres || []).forEach((g) => {
+        if (g !== "Фильм" && g !== "Сериал") genreCounts[g] = (genreCounts[g] || 0) + 1;
+      }));
+      const topGenres = Object.entries(genreCounts).sort((a, b) => b[1] - a[1]).slice(0, 3);
+      const totalGenreHits = Math.max(1, topGenres.reduce((s, [, c]) => s + c, 0));
+      const topFav = [...allSig].sort((a, b) =>
+        ((state.userRatings[b.kpId] || 0) * 10 + (b.ratingKp || 0)) - ((state.userRatings[a.kpId] || 0) * 10 + (a.ratingKp || 0))
+      )[0];
+
+      host.innerHTML = `
+        <div class="modal-sheet" style="max-width:540px;">
+          <div class="top-bar">
+            <div>
+              <div style="font-size:11px;letter-spacing:0.12em;color:var(--mauve-accent);font-weight:700;">MAUVE WRAPPED</div>
+              <div style="font-size:21px;font-weight:700;">Ваши киноитоги</div>
+            </div>
+            <button class="btn-secondary" id="closeModalBtn">Готово</button>
+          </div>
+          <div class="account-metrics-row" style="border-top:none;background:var(--mauve-surface);border-radius:14px;border:1px solid var(--mauve-border);">
+            <div><div class="account-metric-val">${state.watched.length}</div><div class="account-metric-lbl">Просмотрено</div></div>
+            <div><div class="account-metric-val">${filmsCnt}/${seriesCnt}</div><div class="account-metric-lbl">Фильм/сер.</div></div>
+            <div><div class="account-metric-val">${avgMy}</div><div class="account-metric-lbl">Ваша ср.</div></div>
+            <div><div class="account-metric-val">${wlPct}%</div><div class="account-metric-lbl">Желания</div></div>
+          </div>
+          <div class="section-sub">Средний рейтинг Кинопоиска в истории: <b>${avgKp}</b></div>
+          ${topGenres.length ? `
+            <div class="inset-section">
+              <div class="inset-label">Топ-3 жанра</div>
+              <div class="card" style="display:flex;flex-direction:column;gap:10px;">
+                ${topGenres.map(([g, c]) => `
+                  <div>
+                    <div style="display:flex;justify-content:space-between;font-size:13px;margin-bottom:4px;">
+                      <span>${esc(g)}</span><span style="color:var(--mauve-accent);">${c}</span>
+                    </div>
+                    <div class="progress-track"><div class="progress-fill" style="width:${Math.max(12, Math.round((c / totalGenreHits) * 100))}%"></div></div>
+                  </div>
+                `).join("")}
+              </div>
+            </div>
+          ` : ""}
+          ${topFav ? `
+            <div class="inset-section">
+              <div class="inset-label">Главный фаворит</div>
+              <div class="inset-group">
+                <button class="inset-row" data-wrapped-open="${esc(topFav.kpId)}">
+                  <span class="row-left">
+                    <img class="wishlist-thumb" src="${esc(topFav.posterUrl)}" alt="" />
+                    <span class="row-text">
+                      <span class="row-title">${esc(topFav.title)}</span>
+                      <span class="row-sub">${state.userRatings[topFav.kpId] ? `Ваша оценка: ${state.userRatings[topFav.kpId]}/10` : `КП ${(topFav.ratingKp || 0).toFixed(1)}`}</span>
+                    </span>
+                  </span>
+                  <span class="row-trailing">›</span>
+                </button>
+              </div>
+            </div>
+          ` : ""}
+        </div>
+      `;
+    } else if (activeModal === "onboarding") {
       host.innerHTML = `
         <div class="modal-sheet">
           <div style="display:flex;align-items:center;gap:10px;">
@@ -3887,6 +4189,16 @@
     // Wishlist events + Telegram swipe actions
     main.querySelector("#wlImportTextBtn")?.addEventListener("click", () => { activeModal = "import"; renderModal(); });
     main.querySelector("#wlImportShotBtn")?.addEventListener("click", () => { activeModal = "import"; renderModal(); });
+    main.querySelector("#wlRouletteBtn")?.addEventListener("click", () => {
+      rouletteSkipped = new Set();
+      roulettePick = pickRouletteMovie();
+      activeModal = "roulette";
+      renderModal();
+    });
+    main.querySelector("#openWrappedBtn")?.addEventListener("click", () => {
+      activeModal = "wrapped";
+      renderModal();
+    });
     const wlQuick = main.querySelector("#wlQuickInput");
     main.querySelector("#wlQuickAddBtn")?.addEventListener("click", () => {
       if (wlQuick?.value.trim()) importRawText(wlQuick.value.trim());
@@ -3991,6 +4303,105 @@
     host.querySelector("#closeModalBtn")?.addEventListener("click", () => {
       activeModal = null;
       renderModal();
+    });
+    // Command Palette (Ctrl+K) listeners (#49)
+    const cmdkInput = host.querySelector("#cmdkInput");
+    if (cmdkInput) {
+      cmdkInput.focus();
+      cmdkInput.setSelectionRange(cmdkInput.value.length, cmdkInput.value.length);
+      cmdkInput.addEventListener("input", (e) => {
+        cmdkQuery = e.target.value;
+        renderModal();
+      });
+      cmdkInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          const firstBtn = host.querySelector("[data-cmdk-movie], [data-cmdk-cmd], [data-cmdk-ai]");
+          if (firstBtn) firstBtn.click();
+        }
+      });
+    }
+    host.querySelectorAll("[data-cmdk-movie]").forEach((b) => {
+      b.addEventListener("click", () => {
+        const m = findMovieById(b.dataset.cmdkMovie);
+        activeModal = null;
+        renderModal();
+        if (m) openMovieDetail(m);
+      });
+    });
+    host.querySelectorAll("[data-cmdk-ai]").forEach((b) => {
+      b.addEventListener("click", () => {
+        aiPrompt = b.dataset.cmdkAi || "подбери фильм на вечер";
+        activeModal = "ai";
+        renderModal();
+        runAiAdvisor();
+      });
+    });
+    host.querySelectorAll("[data-cmdk-cmd]").forEach((b) => {
+      b.addEventListener("click", () => {
+        const cmd = b.dataset.cmdkCmd;
+        activeModal = null;
+        if (cmd.startsWith("tab:")) {
+          state.activeTab = cmd.slice(4);
+          render();
+        } else if (cmd === "act:roulette") {
+          rouletteSkipped = new Set();
+          roulettePick = pickRouletteMovie();
+          activeModal = "roulette";
+          renderModal();
+        } else if (cmd === "act:wrapped") {
+          activeModal = "wrapped";
+          renderModal();
+        } else if (cmd === "act:sync") {
+          renderModal();
+          if (authSession) syncWithCloud(false);
+        } else if (cmd === "act:updates") {
+          activeModal = "updates";
+          renderModal();
+          checkDesktopUpdates(false);
+        } else if (cmd === "act:eco") {
+          state.perfProfile = state.perfProfile === "ECO" ? "AUTO" : "ECO";
+          applyTheme();
+          saveState();
+          renderModal();
+        } else if (cmd === "act:winter") {
+          state.winterMode = !state.winterMode;
+          applyTheme();
+          saveState();
+          render();
+        }
+      });
+    });
+    // Roulette modal listeners (#33)
+    host.querySelectorAll("[data-rl-filter]").forEach((b) => {
+      b.addEventListener("click", () => {
+        rouletteFilter = b.dataset.rlFilter;
+        roulettePick = pickRouletteMovie();
+        renderModal();
+      });
+    });
+    host.querySelector("#rlSpinBtn")?.addEventListener("click", () => {
+      roulettePick = pickRouletteMovie();
+      renderModal();
+    });
+    host.querySelector("#rlSkipBtn")?.addEventListener("click", () => {
+      if (roulettePick) rouletteSkipped.add(roulettePick.kpId);
+      roulettePick = pickRouletteMovie();
+      renderModal();
+    });
+    host.querySelector("#rlPlayBtn")?.addEventListener("click", () => {
+      const m = roulettePick;
+      activeModal = null;
+      renderModal();
+      if (m) openMovie(m);
+    });
+    // Wrapped modal listener (#34)
+    host.querySelectorAll("[data-wrapped-open]").forEach((b) => {
+      b.addEventListener("click", () => {
+        const m = findMovieById(b.dataset.wrappedOpen);
+        activeModal = null;
+        renderModal();
+        if (m) openMovieDetail(m);
+      });
     });
     host.querySelectorAll("[data-ob-basis]").forEach((b) => {
       b.addEventListener("click", () => { state.basis = b.dataset.obBasis; renderModal(); });
@@ -4350,6 +4761,44 @@
     }
   });
 
+  // Global keyboard shortcuts & Ctrl+K Command Palette (#49, #50)
+  window.addEventListener("keydown", (e) => {
+    const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : "";
+    const inField = tag === "input" || tag === "textarea";
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      cmdkQuery = "";
+      activeModal = activeModal === "cmdk" ? null : "cmdk";
+      renderModal();
+      return;
+    }
+    if (!inField && !e.ctrlKey && !e.altKey && !e.metaKey && e.key === "/") {
+      e.preventDefault();
+      cmdkQuery = "";
+      activeModal = "cmdk";
+      renderModal();
+      return;
+    }
+    if (e.key === "Escape") {
+      if (activeModal && activeModal !== "onboarding") {
+        activeModal = null;
+        renderModal();
+      } else if (state.activeTab === "player" && state.activePlayerMovie) {
+        minimizePlayer();
+      }
+      return;
+    }
+    if (e.altKey && !inField) {
+      const tabByKey = { "1": "catalog", "2": "wishlist", "3": "watched", "4": "favorites" };
+      if (tabByKey[e.key]) {
+        e.preventDefault();
+        if (state.activeTab === "player" && state.activePlayerMovie) state.miniPlayerVisible = true;
+        state.activeTab = tabByKey[e.key];
+        render();
+      }
+    }
+  });
+
   document.addEventListener("visibilitychange", syncWinterSnowLoop);
   initBatteryPerfWatcher();
 
@@ -4364,7 +4813,7 @@
       }
     })
     .catch(() => {
-      if (versionEl) versionEl.textContent = "Mauve v1.5.0";
+      if (versionEl) versionEl.textContent = "Mauve v1.6.0";
     });
 
   render();

@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddTask
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -93,6 +94,7 @@ fun WatchedScreen(
     val colors = CinemaTheme.colors
     var searchQuery by remember { mutableStateOf("") }
     var viewMode by remember { mutableIntStateOf(0) } // 0 = Список (Telegram swipe), 1 = Сетка
+    var showWrappedSheet by remember { mutableStateOf(false) }
     val swipeGroupState = rememberTelegramSwipeGroupState()
     val gridColumns = if (isExpandedScreen) 4 else 2
 
@@ -215,6 +217,50 @@ fun WatchedScreen(
                                 label = "Ср. рейтинг",
                                 modifier = Modifier.weight(1f)
                             )
+                        }
+
+                        if (uiState.watchedItems.isNotEmpty() || uiState.likedMovies.isNotEmpty()) {
+                            Surface(
+                                onClick = { showWrappedSheet = true },
+                                shape = RoundedCornerShape(14.dp),
+                                color = colors.accentSoft,
+                                border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.40f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = colors.accent,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Итоги года · Mauve Wrapped",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colors.textPrimary
+                                        )
+                                        Text(
+                                            text = "Топ жанров, средняя оценка и главный фаворит",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.textSecondary
+                                        )
+                                    }
+                                    Text(
+                                        text = "Открыть",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.accent
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -430,6 +476,18 @@ fun WatchedScreen(
                 }
             }
         }
+        }
+
+        if (showWrappedSheet) {
+            MauveWrappedBottomSheet(
+                watchedItems = uiState.watchedItems,
+                likedMovies = uiState.likedMovies,
+                favoriteMovies = uiState.favoriteMovies,
+                wishlistItems = uiState.wishlistItems,
+                userRatings = uiState.userRatings,
+                onOpenMovie = onPlayMovie,
+                onDismiss = { showWrappedSheet = false }
+            )
         }
     }
 }
